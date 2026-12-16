@@ -12,7 +12,6 @@
 # - CODEX_AUTH_JSON: Authentication for Codex API
 # - OPENAI_API_KEY: For OpenAI provider (optional, falls back to Claude/GitHub Models)
 # - CLAUDE_API_STRANSKE: For Claude provider (optional, falls back to GitHub Models)
-# - LANGSMITH_API_KEY: For LangSmith tracing (optional, enables trace URL generation)
 # - Ensure repository/org secrets are configured for verification to work
 #
 # Note: Uses pull_request_target instead of pull_request to ensure secrets
@@ -111,10 +110,6 @@ on:
 
 permissions: {}
 
-concurrency:
-  group: agents-verifier-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: false
-
 jobs:
   # Gate: only proceed if PR is merged AND has verify:* label (for label trigger)
   # Or if triggered manually via workflow_dispatch
@@ -126,6 +121,7 @@ jobs:
        contains(fromJSON('["verify:checkbox", "verify:evaluate", "verify:compare"]'), github.event.label.name))
     permissions:
       contents: read
+      issues: read
       pull-requests: read
     runs-on: ubuntu-latest
     outputs:
@@ -135,6 +131,10 @@ jobs:
       model2: ${{ steps.check.outputs.model2 }}
       provider: ${{ steps.check.outputs.provider }}
       pr_number: ${{ steps.check.outputs.pr_number }}
+      fingerprint_should_run: ${{ steps.check.outputs.mode != 'checkbox' && 'true' || steps.fingerprint.outputs.should_run || 'true' }}
+      fingerprint_reason: ${{ steps.fingerprint.outputs.reason }}
+      fingerprint_current_hash: ${{ steps.fingerprint.outputs.current_hash }}
+      plan_source_sha256: ${{ steps.check.outputs.plan_source_sha256 }}
     steps:
       - name: Checkout retry helpers
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -145,14 +145,17 @@ jobs:
             .github/actions/setup-api-client
             .github/scripts/error_classifier.js
             .github/scripts/github-api-with-retry.js
+            .github/scripts/issue_scope_parser.js
+            .github/scripts/source_context.js
             .github/scripts/token_load_balancer.js
+            .github/scripts/verifier_plan_fingerprint.js
+            scripts/state_fingerprint.py
           sparse-checkout-cone-mode: false
       - name: Setup API client
         uses: ./.github/actions/setup-api-client
         with:
           # named inputs, not the whole secrets context (see #3185)
           github_token: ${{ github.token }}
-
 
       - name: Check trigger conditions
         id: check
@@ -178,6 +181,25 @@ jobs:
               minRemaining: 50,
             });
             github = balancedGithub;
+            const { verifierPlanSourceFingerprint } = require('./.github/scripts/verifier_plan_fingerprint.js');
+
+            async function setPlanSourceFingerprint(pull) {
+              try {
+                const digest = await verifierPlanSourceFingerprint({
+                  github,
+                  withRetry,
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  pull,
+                });
+                core.setOutput('plan_source_sha256', digest);
+                return true;
+              } catch (err) {
+                core.setFailed(`Failed to fingerprint verifier plan sources: ${err.message}`);
+                core.setOutput('should_run', 'false');
+                return false;
+              }
+            }
 
             // Handle workflow_dispatch trigger
             if (context.eventName === 'workflow_dispatch') {
@@ -200,6 +222,8 @@ jobs:
                   core.setOutput('should_run', 'false');
                   return;
                 }
+
+                if (!(await setPlanSourceFingerprint(pr))) return;
 
                 const expectedHead = context.payload.inputs.pr_head_sha;
                 if (expectedHead && expectedHead !== pr.head.sha) {
@@ -250,6 +274,26 @@ jobs:
               return;
             }
 
+            // Fetch the current merged body instead of trusting the event snapshot.
+            // Criteria changes are detected on the next normal verify:* label or
+            // workflow_dispatch invocation; edits alone do not trigger this workflow.
+            let currentPr;
+            try {
+              ({ data: currentPr } = await withRetry((client) => client.rest.pulls.get({
+                ...context.repo,
+                pull_number: pr.number,
+              })));
+            } catch (err) {
+              core.setFailed(`Failed to refresh PR #${pr.number} before fingerprinting: ${err.message}`);
+              core.setOutput('should_run', 'false');
+              return;
+            }
+            if (!currentPr.merged) {
+              core.setOutput('should_run', 'false');
+              return;
+            }
+            if (!(await setPlanSourceFingerprint(currentPr))) return;
+
             core.info(`Verifier triggered with mode: ${mode}`);
             core.setOutput('should_run', 'true');
             core.setOutput('mode', mode);
@@ -264,9 +308,115 @@ jobs:
             core.setOutput('provider', '');
             core.setOutput('pr_number', pr.number.toString());
 
+      - name: Compute state fingerprint
+        id: fingerprint
+        if: steps.check.outputs.should_run == 'true' && steps.check.outputs.mode == 'checkbox'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ steps.check.outputs.pr_number }}
+          VERIFY_MODE: ${{ steps.check.outputs.mode }}
+          VERIFY_MODEL: ${{ steps.check.outputs.model }}
+          VERIFY_MODEL2: ${{ steps.check.outputs.model2 }}
+          VERIFY_PROVIDER: ${{ steps.check.outputs.provider }}
+          VERIFY_EVIDENCE_PROFILE: ${{ inputs.evidence_profile || 'standard' }}
+          VERIFIER_PLAN_SOURCE_SHA256: ${{ steps.check.outputs.plan_source_sha256 }}
+        run: |
+          python - <<'PY' > /tmp/state-fingerprint-inputs.json
+          import hashlib
+          import json
+          import os
+          import urllib.parse
+          import urllib.request
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          plan_source_sha256 = os.environ.get("VERIFIER_PLAN_SOURCE_SHA256", "")
+          if len(plan_source_sha256) != 64 or any(ch not in "0123456789abcdef" for ch in plan_source_sha256):
+              raise SystemExit("Missing or invalid verifier plan-source fingerprint")
+          token = os.environ["GITHUB_TOKEN"]
+          pr_number = os.environ["PR_NUMBER"]
+          headers = {
+              "Accept": "application/vnd.github+json",
+              "Authorization": f"Bearer {token}",
+              "X-GitHub-Api-Version": "2022-11-28",
+          }
+          api_root = (os.environ.get("GITHUB_API_URL") or "https://api." + "github.com").rstrip("/")
+
+          def api(path):
+              request = urllib.request.Request(f"{api_root}{path}", headers=headers)
+              with urllib.request.urlopen(request, timeout=30) as response:
+                  return json.loads(response.read().decode("utf-8"))
+
+          def paged(path):
+              results = []
+              page = 1
+              while True:
+                  separator = "&" if "?" in path else "?"
+                  query = urllib.parse.urlencode({"per_page": 100, "page": page})
+                  batch = api(f"{path}{separator}{query}")
+                  results.extend(batch)
+                  if len(batch) < 100:
+                      return results
+                  page += 1
+
+          pr = api(f"/repos/{repo}/pulls/{pr_number}")
+          files = paged(f"/repos/{repo}/pulls/{pr_number}/files")
+          labels = api(f"/repos/{repo}/issues/{pr_number}/labels")
+          diff_surface = [
+              {
+                  "filename": item.get("filename", ""),
+                  "status": item.get("status", ""),
+                  "sha": item.get("sha", ""),
+                  "additions": item.get("additions", 0),
+                  "deletions": item.get("deletions", 0),
+                  "changes": item.get("changes", 0),
+              }
+              for item in files
+          ]
+          diff_surface.sort(key=lambda item: item["filename"])
+          diff_hash = hashlib.sha256(
+              json.dumps(diff_surface, sort_keys=True, separators=(",", ":")).encode("utf-8")
+          ).hexdigest()
+          payload = {
+              "pr_number": int(pr_number),
+              "plan_source_sha256": plan_source_sha256,
+              "head_sha": pr.get("head", {}).get("sha", ""),
+              "diff_hash": diff_hash,
+              "mode": os.environ.get("VERIFY_MODE", ""),
+              "model": os.environ.get("VERIFY_MODEL", ""),
+              "model2": os.environ.get("VERIFY_MODEL2", ""),
+              "provider": os.environ.get("VERIFY_PROVIDER", ""),
+              "evidence_profile": os.environ.get("VERIFY_EVIDENCE_PROFILE", "standard"),
+              "evidence_contract": (
+                  "bounded-native-capacity-v10"
+                  if os.environ.get("VERIFY_EVIDENCE_PROFILE", "standard") == "expanded"
+                  else "bounded-native-capacity-v2"
+              ),
+              "verifier_trigger_labels": sorted(
+                  label.get("name", "")
+                  for label in labels
+                  if label.get("name", "").startswith("verify:")
+              ),
+          }
+          print(json.dumps(payload, sort_keys=True))
+          PY
+
+          python scripts/state_fingerprint.py compare \
+            --workflow "${GITHUB_WORKFLOW}" \
+            --inputs "$(cat /tmp/state-fingerprint-inputs.json)" \
+            --storage pr-comment
+
+      - name: Report unchanged state skip
+        if: steps.fingerprint.outputs.should_run == 'false'
+        env:
+          FINGERPRINT_REASON: ${{ steps.fingerprint.outputs.reason }}
+        run: printf 'Skipped - %s\n' "$FINGERPRINT_REASON"
+
   verifier:
     needs: check
-    if: needs.check.outputs.should_run == 'true'
+    if: >-
+      needs.check.outputs.should_run == 'true' &&
+      needs.check.outputs.fingerprint_should_run == 'true'
     permissions:
       contents: read
       pull-requests: write
@@ -275,11 +425,11 @@ jobs:
       models: read
     uses: iamkayleb/Workflows/.github/workflows/reusable-agents-verifier.yml@main
     with:
-      # Post-merge push workflows only: Gate is PR-only.
-      ci_workflows: '["pr-11-ci-smoke.yml", "selftest-ci.yml"]'
+      # CI workflows to wait for before running verifier
+      ci_workflows: '["ci.yml"]'
       # Verification mode from label or manual input
       mode: ${{ needs.check.outputs.mode }}
-      # PR number from label trigger or manual dispatch
+      # PR number from label trigger
       pr_number: ${{ needs.check.outputs.pr_number }}
       # Model selection (empty string uses default)
       model: ${{ needs.check.outputs.model }}
@@ -307,6 +457,43 @@ jobs:
       LANGSMITH_API_KEY: ${{ secrets.LANGSMITH_API_KEY }}
       workflows_app_id: ${{ secrets.WORKFLOWS_APP_ID }}
       workflows_app_private_key: ${{ secrets.WORKFLOWS_APP_PRIVATE_KEY }}
+
+  persist-fingerprint:
+    name: Persist verifier state fingerprint
+    permissions:
+      contents: read
+      pull-requests: write
+    needs:
+      - check
+      - verifier
+    if: >-
+      always() &&
+      needs.check.outputs.should_run == 'true' &&
+      needs.check.outputs.fingerprint_should_run == 'true' &&
+      needs.check.outputs.fingerprint_current_hash != '' &&
+      needs.verifier.result == 'success' &&
+      (needs.check.outputs.mode == 'checkbox' || needs.verifier.outputs.event_complete == 'true')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout state fingerprint helper
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/state_fingerprint.py
+          sparse-checkout-cone-mode: false
+
+      - name: Persist state fingerprint
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ needs.check.outputs.pr_number }}
+          FINGERPRINT_HASH: ${{ needs.check.outputs.fingerprint_current_hash }}
+        run: |
+          python scripts/state_fingerprint.py store \
+            --workflow "${GITHUB_WORKFLOW}" \
+            --hash "$FINGERPRINT_HASH" \
+            --storage pr-comment
 
   acceptance-gates:
     name: Prepare acceptance commands or required merge CI gate
@@ -418,7 +605,7 @@ jobs:
           VERDICT: ${{ needs.verifier.outputs.verdict }}
           TARGET_SHA: ${{ needs.verifier.outputs.target_sha }}
           PR_NUMBER: ${{ needs.verifier.outputs.pr_number }}
-          CI_WORKFLOWS: '["pr-11-ci-smoke.yml", "selftest-ci.yml"]'
+          CI_WORKFLOWS: '["ci.yml"]'
         with:
           script: |
             const fs = require('fs');

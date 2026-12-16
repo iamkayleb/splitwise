@@ -1,3 +1,0 @@
-# LLM Provider dependencies for Codex session analysis
-# These are optional - the provider falls back to regex if not available
-langchain-openai>=1.2.1

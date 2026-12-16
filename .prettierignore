@@ -1,0 +1,19 @@
+# Only the app is formatted. Everything synced from iamkayleb/Workflows keeps
+# its upstream formatting, or every template sync would show up as a diff.
+.github/
+.agents/
+agents/
+config/
+design-system/
+docs/
+scripts/
+tools/
+AGENTS.md
+CLAUDE.md
+WORKFLOW_USER_GUIDE.md
+.coderabbit.yaml
+dist/
+coverage/
+test-results/
+playwright-report/
+pnpm-lock.yaml

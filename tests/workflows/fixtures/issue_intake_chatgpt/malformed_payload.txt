@@ -1,2 +1,0 @@
-This is a ChatGPT note without a numbered issue heading.
-It should not be accepted by the strict parser path.

@@ -1,0 +1,55 @@
+/* Design-system tokens first. Every utility the Tailwind preset exposes
+   (bg-surface, text-ink, border-default, ...) resolves to one of these
+   variables, so without this import they resolve to nothing. Override a token
+   below the import; never fork the design system. */
+@import "../design-system/tokens.css";
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ---------------------------------------------------------------------------
+   Fairshare's palette, as design-system token overrides.
+
+   The shared system ships two light themes (theme-air, theme-paper). This app
+   is dark, one mode only, so it overrides the tokens here: the model the
+   design-system README prescribes ("Override any token in an app stylesheet
+   loaded after tokens.css").
+
+   These are the same values iamkayleb/bukay uses, which already pass the
+   design-conformance contrast checks. Change one and the conformance suite
+   (e2e/conformance.spec.ts) tells you whether it still passes.
+   --------------------------------------------------------------------------- */
+.theme-air {
+  --bg: #020617;
+  --surface: #0f172a;
+  --panel: #0f172acc;
+  --text: #f1f5f9;
+  --muted: #94a3b8;
+  --border: #1e293b;
+  --row-border: #334155;
+  --input-bg: #020617;
+
+  --accent: #34d399;
+  --accent-contrast: #022c22;
+  --accent-weak: #022c22;
+  --accent-line: #34d39980;
+
+  --pos: #6ee7b7;
+  --neg: #f87171;
+  --warn: #fbbf24;
+  --info: #38bdf8;
+}
+
+/* Paint with the tokens on the page itself, so no screen can forget to set a
+   background and render on the browser's default white. `color-scheme` makes
+   the browser's own controls (scrollbars, inputs, autofill) dark as well. */
+:root {
+  color-scheme: dark;
+}
+
+body {
+  background-color: var(--bg);
+  color: var(--text);
+  min-height: 100vh;
+}

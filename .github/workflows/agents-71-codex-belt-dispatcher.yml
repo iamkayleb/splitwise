@@ -1,5 +1,5 @@
-# Automates selection of ready agent issues and primes a branch
-# before handing control to the belt worker.
+# Automates selection of ready Codex issues and primes a codex/issue-<n> branch
+# before handing control to the Codex belt worker.
 name: Agents 71 Codex Belt Dispatcher
 
 on:
@@ -96,12 +96,12 @@ permissions:
   actions: write
 
 concurrency:
-  group: belt-dispatcher-${{ inputs.agent_key || 'codex' }}
+  group: codex-belt-dispatcher
   cancel-in-progress: false
 
 jobs:
   dispatch:
-    name: Select next agent issue
+    name: Select next Codex issue
     runs-on: ubuntu-latest
     outputs:
       agent_key: ${{ steps.pick.outputs.agent_key || '' }}
@@ -118,7 +118,7 @@ jobs:
       - name: Mint GitHub App token (preferred)
         id: app_token
         if: ${{ env.WORKFLOWS_APP_ID != '' && env.WORKFLOWS_APP_PRIVATE_KEY != '' }}
-        uses: actions/create-github-app-token@v3
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3
         with:
           client-id: ${{ env.WORKFLOWS_APP_ID }}
           private-key: ${{ env.WORKFLOWS_APP_PRIVATE_KEY }}
@@ -193,7 +193,7 @@ jobs:
           echo "dry_run=${{ inputs.dry_run }}" >>"$GITHUB_OUTPUT"
 
       - name: Checkout consumer repo
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           token: ${{ env.GH_DISPATCH_TOKEN }}
           fetch-depth: 1
@@ -203,7 +203,7 @@ jobs:
         uses: ./.github/actions/resolve-default-branch
 
       - name: Checkout Workflows retry helpers
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: stranske/Workflows
           ref: ${{ steps.workflows_ref.outputs.ref }}
@@ -213,7 +213,6 @@ jobs:
             .github/agents/belt-labels.json
             .github/agents/registry.yml
             .github/scripts/agent_registry.js
-            .github/scripts/belt_claim_reclaim.js
             .github/scripts/error_classifier.js
             .github/scripts/github-api-with-retry.js
             .github/scripts/github-rate-limited-wrapper.js
@@ -246,7 +245,7 @@ jobs:
 
       - name: Resolve candidate issue
         id: pick
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
           FORCE_ISSUE: ${{ inputs.force_issue }}
           AGENT_KEY: ${{ inputs.agent_key }}
@@ -260,7 +259,7 @@ jobs:
             const retry = await createTokenAwareRetry({
               github,
               core,
-              task: 'belt-dispatcher-pick',
+              task: 'codex-belt-dispatcher-pick',
             });
             const api = retry.github;
             const { withRetry } = retry;
@@ -375,13 +374,13 @@ jobs:
 
       - name: Checkout default branch
         if: ${{ steps.pick.outputs.issue != '' && steps.mode.outputs.dry_run != 'true' }}
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ steps.pick.outputs.base }}
           token: ${{ env.GH_DISPATCH_TOKEN }}
           fetch-depth: 0
 
-      - name: Create agent branch if missing
+      - name: Create codex branch if missing
         if: ${{ steps.pick.outputs.issue != '' && steps.mode.outputs.dry_run != 'true' }}
         run: |
           set -euo pipefail
@@ -402,19 +401,18 @@ jobs:
 
       - name: Transition issue to in-progress
         if: ${{ steps.pick.outputs.issue != '' && steps.mode.outputs.dry_run != 'true' }}
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
           github-token: ${{ env.GH_DISPATCH_TOKEN }}
           script: |
             const path = require('path');
-            const { CLAIM_STALE_MS } = require('./.github/scripts/belt_claim_reclaim.js');
             const { checkRateLimitStatus, createTokenAwareRetry } = require(
               path.join(process.env.BELT_API_HELPER_DIR, 'github-api-with-retry.js')
             );
             const retry = await createTokenAwareRetry({
               github,
               core,
-              task: 'belt-dispatcher-transition',
+              task: 'codex-belt-dispatcher-transition',
             });
             const api = retry.github;
             const { withRetry } = retry;
@@ -437,7 +435,6 @@ jobs:
             if (!issue) { return; }
             const { owner, repo } = context.repo;
             const branch = '${{ steps.pick.outputs.branch }}';
-            const claimWindowHours = CLAIM_STALE_MS / (60 * 60 * 1000);
             const {
               ready: readyLabel,
               in_progress: inProgressLabel,
@@ -459,10 +456,7 @@ jobs:
                 owner,
                 repo,
                 issue_number: issue,
-                body:
-                  `Belt dispatcher queued this issue and created branch \`${branch}\`. ` +
-                  `Health 40 will reclaim this claim after ${claimWindowHours} hours if no ` +
-                  `linked open or merged PR exists.`
+                body: `Codex belt dispatcher queued this issue and created branch \`${branch}\`.`
               }));
             } catch (error) {
               core.warning(`Failed to comment on issue #${issue}: ${error.message}`);

@@ -17,10 +17,9 @@ env:
   # 0.92 = very high similarity required, reduces false positives from
   # issues in the same domain/feature area that share vocabulary
   SIMILARITY_THRESHOLD: "0.92"
-
-concurrency:
-  group: agents-dedup-${{ github.repository }}-${{ github.event.issue.number || github.run_id }}
-  cancel-in-progress: false
+  LANGSMITH_API_KEY: ${{ secrets.LANGSMITH_API_KEY }}
+  LANGCHAIN_TRACING_V2: "true"
+  LANGCHAIN_PROJECT: workflows-agents
 
 jobs:
   dedup:
@@ -30,19 +29,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
-        with:
-          sparse-checkout: |
-            .github/actions/setup-api-client
-            .github/scripts/error_classifier.js
-            .github/scripts/github-api-with-retry.js
-            .github/scripts/token_load_balancer.js
-            pyproject.toml
-            README.md
-            scripts/__init__.py
-            scripts/langchain
-            tools/requirements-llm.txt
-          sparse-checkout-cone-mode: false
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup API client
         uses: ./.github/actions/setup-api-client
@@ -64,17 +51,16 @@ jobs:
           keepalive_app_id: ${{ secrets.KEEPALIVE_APP_ID }}
           keepalive_app_private_key: ${{ secrets.KEEPALIVE_APP_PRIVATE_KEY }}
 
-
-
       - name: Set up Python
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.14"
 
       - name: Install dependencies
         run: |
-          # Install local code only for package-shaped repositories; a
-          # tool-only pyproject.toml is not editable-install metadata.
+          # A consumer may have a tool-only pyproject.toml or omit the
+          # `langchain` extra. Install local code only for package-shaped repos,
+          # then load the exact-synced canonical LLM pins in every case.
           pyproject_declares_distribution() {
             [ -f pyproject.toml ] || return 1
             python -c '
@@ -99,31 +85,17 @@ jobs:
 
       - name: Get open issues
         id: get-issues
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
           script: |
-            const fs = require('fs');
-            const retryHelperPath = './.github/scripts/github-api-with-retry.js';
-            const retryHelpers = fs.existsSync(retryHelperPath)
-              ? require(retryHelperPath)
-              : {
-                  withRetry: (fn) => fn(github),
-                  paginateWithRetry: (githubInstance, method, params) =>
-                    githubInstance.paginate(method, params),
-                  createTokenAwareRetry: async ({ github }) => ({
-                    github,
-                    withRetry: (fn) => fn(github),
-                  }),
-                };
-            const { github: api, withRetry } = await retryHelpers.createTokenAwareRetry({
+            const { createTokenAwareRetry } = require('./.github/scripts/github-api-with-retry.js');
+            const { withRetry } = await createTokenAwareRetry({
               github,
               core,
               env: process.env,
               task: 'agents-dedup',
               capabilities: ['issues:read'],
             });
-            github = api;
-
             // Get all open issues (excluding this one)
             const { data: issues } = await withRetry((client) => client.rest.issues.listForRepo({
               owner: context.repo.owner,
@@ -146,6 +118,7 @@ jobs:
               html_url: i.html_url
             }));
 
+            const fs = require('fs');
             fs.writeFileSync('open_issues.json', JSON.stringify(issueData, null, 2));
 
             core.setOutput('issue_count', issueData.length);
@@ -259,31 +232,18 @@ jobs:
 
       - name: Post duplicate warning
         if: steps.check.outputs.has_duplicates == 'true'
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
           script: |
-            const fs = require('fs');
-            const retryHelperPath = './.github/scripts/github-api-with-retry.js';
-            const retryHelpers = fs.existsSync(retryHelperPath)
-              ? require(retryHelperPath)
-              : {
-                  withRetry: (fn) => fn(github),
-                  paginateWithRetry: (githubInstance, method, params) =>
-                    githubInstance.paginate(method, params),
-                  createTokenAwareRetry: async ({ github }) => ({
-                    github,
-                    withRetry: (fn) => fn(github),
-                  }),
-                };
-            const { github: api, withRetry } = await retryHelpers.createTokenAwareRetry({
+            const { createTokenAwareRetry } = require('./.github/scripts/github-api-with-retry.js');
+            const { withRetry } = await createTokenAwareRetry({
               github,
               core,
               env: process.env,
               task: 'agents-dedup',
               capabilities: ['issues:write'],
             });
-            github = api;
-
+            const fs = require('fs');
             const duplicates = JSON.parse(fs.readFileSync('duplicates.json', 'utf8'));
 
             if (duplicates.length === 0) {

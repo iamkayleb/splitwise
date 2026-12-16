@@ -1,6 +1,6 @@
-Your objective is to satisfy the **Acceptance Criteria** by completing each **Task** within the defined **Scope**.
-
 ## Keepalive Next Task
+
+Your objective is to satisfy the **Acceptance Criteria** by completing each **Task** within the defined **Scope**.
 
 **This round you MUST:**
 1. Implement actual code or test changes that advance at least one incomplete task toward acceptance.
@@ -41,13 +41,3 @@ IMPORTANT: Use targeted `--cov=scripts/specific_module` instead of `--cov=script
 A coverage task is NOT complete just because you added tests. It is complete ONLY when the coverage command output confirms the target is met.
 
 **The Tasks and Acceptance Criteria are provided in the appendix below.** Work through them in order.
-
-<!-- 
-  DO NOT ADD TASK CONTENT BELOW THIS LINE
-  
-  Task content is dynamically injected from the PR body via the `appendix` input.
-  This template file should only contain instructions, not PR-specific tasks.
-  
-  If you see task content in this file, it was incorrectly committed and should
-  be removed. The guard script will flag this as an error.
--->

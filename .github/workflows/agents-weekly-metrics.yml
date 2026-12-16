@@ -16,17 +16,26 @@ jobs:
     runs-on: ubuntu-latest
     environment: agent-standard
     steps:
-      - name: Checkout
-        uses: actions/checkout@v7
+      # Mint GitHub App token early to use for API calls (avoids rate limits)
+      - name: Mint GitHub App Token
+        id: app_token
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3
+        continue-on-error: true
         with:
+          client-id: ${{ secrets.WORKFLOWS_APP_ID || '0' }}
+          private-key: ${{ secrets.WORKFLOWS_APP_PRIVATE_KEY || 'dummy' }}
+          owner: ${{ github.repository_owner }}
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+
+          token: ${{ steps.app_token.outputs.token || github.token }}
           sparse-checkout: |
-            .github/actions/artifact-cache
             .github/actions/setup-api-client
             .github/scripts/bot_comment_auth_coverage.js
-            .github/scripts/coverage_monitor_summary.js
             .github/scripts/error_classifier.js
             .github/scripts/github-api-with-retry.js
-            .github/scripts/pr_source_context_coverage.js
             .github/scripts/terminal_disposition.js
             .github/scripts/terminal_disposition_coverage.js
             .github/scripts/token_load_balancer.js
@@ -63,24 +72,13 @@ jobs:
 
 
       - name: Setup Python
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.14"
 
-      - name: Restore metrics artifact cache
-        id: metrics-cache
-        uses: ./.github/actions/artifact-cache
-        with:
-          cache-key-base: weekly-metrics
-          window-resolution: weekly
-          artifact-name: agent-weekly-metrics
-          artifact-path: artifacts
-          fail-fast: 'false'
-
       - name: Download metrics artifacts
-        if: ${{ steps.metrics-cache.outputs.cache-hit != 'true' }}
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.app_token.outputs.token || github.token }}
         run: |
           set -euo pipefail
           # shellcheck disable=SC1009,SC1073,SC1039,SC1072
@@ -118,9 +116,8 @@ jobs:
             echo "Downloading artifact $id ($name)"
             safe_name="$(
               node -e '
-                const { safeArtifactPathSegment } =
-                  require("./.github/scripts/weekly_metrics_download_manifest.js");
-                process.stdout.write(safeArtifactPathSegment(process.argv[1] || ""));
+              const m = require("./.github/scripts/weekly_metrics_download_manifest.js");
+              process.stdout.write(m.safeArtifactPathSegment(process.argv[1] || ""));
               ' "$name"
             )"
             artifact_dir="artifacts/$safe_name/$id"
@@ -314,54 +311,9 @@ jobs:
           fi
           echo "BOT_COMMENT_AUTH_COVERAGE_EXIT_STATUS=${bot_comment_auth_status}" >> "$GITHUB_ENV"
 
-      - name: PR source context coverage preflight
-        env:
-          PR_SOURCE_CONTEXT_COVERAGE_DIR: artifacts
-          PR_SOURCE_CONTEXT_COVERAGE_JSON: pr-source-context-coverage.json
-          PR_SOURCE_CONTEXT_COVERAGE_MD: pr-source-context-coverage.md
-          PR_SOURCE_CONTEXT_COVERAGE_MODE: >-
-            ${{ vars.PR_SOURCE_CONTEXT_COVERAGE_MODE || 'warning-only' }}
-          PR_SOURCE_CONTEXT_HARD_BLOCK_APPROVED: >-
-            ${{ vars.PR_SOURCE_CONTEXT_HARD_BLOCK_APPROVED || 'false' }}
-        run: |
-          set +e
-          node .github/scripts/pr_source_context_coverage.js
-          pr_source_context_status=$?
-          set -e
-          if [ -f pr-source-context-coverage.md ]; then
-            cat pr-source-context-coverage.md >> "$GITHUB_STEP_SUMMARY"
-            if [ -f agent-weekly-metrics.md ]; then
-              {
-                printf '\n'
-                cat pr-source-context-coverage.md
-              } >> agent-weekly-metrics.md
-            fi
-          fi
-          echo "PR_SOURCE_CONTEXT_COVERAGE_EXIT_STATUS=${pr_source_context_status}" >> "$GITHUB_ENV"
-
-      - name: Coverage monitor checkpoint
-        if: ${{ always() }}
-        env:
-          COVERAGE_MONITOR_TERMINAL_JSON: terminal-disposition-coverage.json
-          COVERAGE_MONITOR_BOT_AUTH_JSON: bot-comment-auth-coverage-summary.json
-          COVERAGE_MONITOR_PR_SOURCE_CONTEXT_JSON: pr-source-context-coverage.json
-          COVERAGE_MONITOR_SUMMARY_JSON: coverage-monitor-summary.json
-          COVERAGE_MONITOR_SUMMARY_MD: coverage-monitor-summary.md
-        run: |
-          node .github/scripts/coverage_monitor_summary.js
-          if [ -f coverage-monitor-summary.md ]; then
-            cat coverage-monitor-summary.md >> "$GITHUB_STEP_SUMMARY"
-            if [ -f agent-weekly-metrics.md ]; then
-              {
-                printf '\n'
-                cat coverage-monitor-summary.md
-              } >> agent-weekly-metrics.md
-            fi
-          fi
-
       - name: Upload weekly summary
         if: ${{ always() }}
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: agent-weekly-metrics
           path: |
@@ -375,17 +327,13 @@ jobs:
             terminal-disposition-coverage.md
             bot-comment-auth-coverage-summary.json
             bot-comment-auth-coverage-summary.md
-            pr-source-context-coverage.json
-            pr-source-context-coverage.md
-            coverage-monitor-summary.json
-            coverage-monitor-summary.md
           if-no-files-found: warn
           retention-days: 30
 
       - name: Post summary to tracking issue
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
-          github-token: ${{ github.token }}
+          github-token: ${{ steps.app_token.outputs.token || github.token }}
           script: |
             const fs = require('fs');
             const retryHelperPath = './.github/scripts/github-api-with-retry.js';
@@ -426,7 +374,7 @@ jobs:
                 owner,
                 repo,
                 title,
-                body: 'Tracking issue for weekly agent workflow metrics.\n\n' + datedBody,
+                body: datedBody,
                 labels: hasDurableTrackerLabel
                   ? ['tracker:durable', 'automated']
                   : ['automated'],
@@ -459,23 +407,16 @@ jobs:
         run: |
           terminal_status="${TERMINAL_DISPOSITION_COVERAGE_EXIT_STATUS:-0}"
           bot_comment_auth_status="${BOT_COMMENT_AUTH_COVERAGE_EXIT_STATUS:-0}"
-          pr_source_context_status="${PR_SOURCE_CONTEXT_COVERAGE_EXIT_STATUS:-0}"
-          if [ "${terminal_status}" != "0" ] ||
-             [ "${bot_comment_auth_status}" != "0" ] ||
-             [ "${pr_source_context_status}" != "0" ]; then
+          if [ "${terminal_status}" != "0" ] || [ "${bot_comment_auth_status}" != "0" ]; then
             echo "::error title=Coverage hard-block failed::" \
               "terminal-disposition-exit-status=${terminal_status}; " \
               "bot-comment-auth-exit-status=${bot_comment_auth_status}; " \
-              "pr-source-context-exit-status=${pr_source_context_status}; " \
               "coverage reports were uploaded before this failure"
             if [ "${terminal_status}" != "0" ]; then
               echo "Failed check: Review-thread terminal coverage preflight"
             fi
             if [ "${bot_comment_auth_status}" != "0" ]; then
               echo "Failed check: Bot-comment auth coverage preflight"
-            fi
-            if [ "${pr_source_context_status}" != "0" ]; then
-              echo "Failed check: PR source context coverage preflight"
             fi
             exit 1
           fi
