@@ -1,0 +1,1057 @@
+# Automate merging sync PRs in consumer repos
+#
+# This workflow handles the common cycle of:
+# 1. Check sync PR status in all consumer repos
+# 2. Merge PRs that pass validation
+# 3. Clean up stale branches
+#
+# Triggers:
+# - Manual dispatch (default)
+# - Can be called from sync workflow
+# - Repository dispatch (event_type: merge-sync-prs) for Codespace triggers
+#
+# Safety:
+# - Merges trusted generated delivery PRs (sync/workflows-* and deps/sync-dev-versions-*)
+# - Requires all checks to pass
+# - Uses merge commit (not squash) to preserve sync history
+
+name: Merge Sync PRs
+run-name: >-
+  Merge Sync PRs
+  [${{ inputs.active_sync_hash ||
+    github.event.client_payload.active_sync_hash ||
+    'unscoped' }}]
+  ${{ inputs.continuation_key || github.event.client_payload.continuation_key || '' }}
+
+on:
+  schedule:
+    # Daily janitor pass: auto-merge ready sync PRs, close superseded ones, and prune
+    # leftover branches without waiting for a manual dispatch. Health 68 runs from this
+    # workflow's successful completion, so it evaluates the post-janitor state.
+    # A schedule event carries no inputs, so parseBooleanInput applies its defaults:
+    # auto_merge=true, dry_run=false, cleanup_branches=true, repos=all.
+    - cron: '30 5 * * *'
+  repository_dispatch:
+    types: [merge-sync-prs, maint71-review-reassessment]
+  workflow_dispatch:
+    inputs:
+      repos:
+        description: "Repos to check (comma-separated, or 'all')"
+        required: false
+        type: string
+        default: "all"
+      agents_guard_recovery_json:
+        description: 'Exact repository/PR/head targets for Guard-only recovery (no merge or source refresh)'
+        required: false
+        type: string
+        default: ""
+      auto_merge:
+        description: "Auto-merge if checks pass"
+        required: false
+        type: boolean
+        default: true
+      dry_run:
+        description: "Dry run (report only, no merge)"
+        required: false
+        type: boolean
+        default: false
+      active_sync_hash:
+        description: >-
+          Active sync selector (candidate, campaign, or delivery; legacy hash accepted)
+        required: false
+        type: string
+        default: ""
+      cleanup_branches:
+        description: "Delete sync/workflows-* branches left behind by closed or merged sync PRs"
+        required: false
+        type: boolean
+        default: true
+      review_resolution_json:
+        description: "Exact-head source-fix proofs for specific review threads"
+        required: false
+        type: string
+        default: ""
+      immutable_handoff_json:
+        description: >-
+          JSON plan binding from Maint 68: plan_id, plan_scope, scope_base_sha, source_commit
+        required: false
+        type: string
+        default: ""
+      canary_baseline_evidence_json:
+        description: "Exact no-change canary evidence emitted by Maint 68"
+        required: false
+        type: string
+        default: ""
+      campaign_no_change_evidence_json:
+        description: "Plan-bound exact-head evidence for fleet repositories with no delivery diff"
+        required: false
+        type: string
+        default: ""
+      continuation_key:
+        description: "Idempotency key for a durable continuation"
+        required: false
+        type: string
+        default: ""
+  workflow_call:
+    inputs:
+      agents_guard_recovery_json:
+        description: 'Exact repository/PR/head targets for Guard-only recovery'
+        required: false
+        type: string
+        default: ""
+      repos:
+        description: "Repos to check (comma-separated, or 'all')"
+        required: false
+        type: string
+        default: "all"
+      auto_merge:
+        description: "Auto-merge if checks pass"
+        required: false
+        type: boolean
+        default: true
+      dry_run:
+        description: "Dry run (report only, no merge)"
+        required: false
+        type: boolean
+        default: false
+      active_sync_hash:
+        description: >-
+          Active sync selector (candidate, campaign, or delivery; legacy hash accepted)
+        required: false
+        type: string
+        default: ""
+      sync_hash:
+        description: "Deprecated alias for active_sync_hash"
+        required: false
+        type: string
+        default: ""
+      cleanup_branches:
+        description: "Delete sync/workflows-* branches left behind by closed or merged sync PRs"
+        required: false
+        type: boolean
+        default: true
+      review_resolution_json:
+        description: "Exact-head source-fix proofs for specific review threads"
+        required: false
+        type: string
+        default: ""
+      expected_plan_id:
+        description: "Exact consumer-sync plan expected from the calling Maint 68 run"
+        required: false
+        type: string
+        default: ""
+      expected_plan_scope:
+        description: "Expected plan scope for candidate evidence"
+        required: false
+        type: string
+        default: ""
+      expected_scope_base_sha:
+        description: "Expected source-delta base SHA, or empty for full scope"
+        required: false
+        type: string
+        default: ""
+      expected_source_commit:
+        description: "Expected immutable Workflows source commit"
+        required: false
+        type: string
+        default: ""
+      canary_baseline_evidence_json:
+        description: "Exact no-change canary evidence emitted by Maint 68"
+        required: false
+        type: string
+        default: ""
+      campaign_no_change_evidence_json:
+        description: "Plan-bound exact-head evidence for fleet repositories with no delivery diff"
+        required: false
+        type: string
+        default: ""
+      continuation_key:
+        description: "Idempotency key for a durable continuation"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  checks: read
+  contents: write
+  pull-requests: write
+  statuses: read
+
+# Maint 68 and Maint 71 are both whole-body/head writers for the same stable
+# consumer PRs.  The shared repository-scoped group is the serialization
+# boundary for the final-read-to-PATCH window; do not partition it by workflow,
+# selector, phase, plan, generation, head, or ref. GitHub retains at most one
+# pending holder and may replace it with a newer arrival; durable reconciliation
+# must replay displaced work from its immutable inputs.
+# The request-only maint71-review-reassessment event is not a body/head writer: it
+# reads the bound delivery and posts one thread reply (plus a best-effort review
+# request). In the shared group a queued request was silently replaced by the next
+# Maint 82 dispatch (2026-11-06: three of five requests cancelled before any job ran),
+# so it serializes only with other reassessment requests (its job-level group).
+concurrency:
+  group: ${{ inputs.agents_guard_recovery_json == '' && github.event.action == 'maint71-review-reassessment' && format('maint71-review-reassessment-dispatch-{0}', github.repository) || format('consumer-sync-stable-pr-writers-{0}', github.repository) }}
+  cancel-in-progress: false
+
+jobs:
+  recover_agents_guard:
+    if: ${{ inputs.agents_guard_recovery_json != '' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      contents: read
+      issues: write
+      pull-requests: read
+      statuses: read
+    steps:
+      - name: Checkout deployed recovery source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Setup API client
+        # actionlint 1.7.3 lacks $/ support; the preceding checkout pins these bytes.
+        uses: ./.github/actions/setup-api-client # zizmor: ignore[self-repository]
+        with:
+          github_token: ${{ github.token }}
+          owner_pr_pat: ${{ secrets.OWNER_PR_PAT }}
+          service_bot_pat: ${{ secrets.SERVICE_BOT_PAT }}
+      - name: Recover original jobless Guard events
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          GUARD_RECOVERY_TARGETS: ${{ inputs.agents_guard_recovery_json }}
+          GUARD_RECOVERY_DRY_RUN: ${{ inputs.dry_run }}
+        with:
+          github-token: ${{ secrets.OWNER_PR_PAT }}
+          script: |
+            const fs = require('fs');
+            const retryHelpers = require('./.github/scripts/github-api-with-retry.js');
+            const { runAgentsGuardRecoveryTargets } = require('./.github/scripts/maint71_merge_sync_prs');
+            if (!String(process.env.OWNER_PR_PAT || '').trim()) {
+              throw new Error('Guard recovery requires OWNER_PR_PAT for cross-repository mutations');
+            }
+            // Match the normal Maint 71 writer: never rotate a mutation to a narrower installation.
+            const withRetry = (fn, options = {}) => retryHelpers.withRetry(fn, { github, core, ...options });
+            const report = await runAgentsGuardRecoveryTargets({ withRetry, context,
+              targets: JSON.parse(process.env.GUARD_RECOVERY_TARGETS),
+              dryRunMode: process.env.GUARD_RECOVERY_DRY_RUN === 'true' });
+            fs.mkdirSync('artifacts', { recursive: true });
+            fs.writeFileSync('artifacts/agents-guard-recovery.json', `${JSON.stringify(report, null, 2)}\n`);
+            core.notice(`Guard recovery: requested=${report.requests} blocking=${report.blocking}; no merge or source refresh`);
+      - name: Upload Guard recovery result
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: agents-guard-recovery
+          path: artifacts/agents-guard-recovery.json
+          retention-days: 30
+          if-no-files-found: error
+  merge_sync_prs:
+    if: ${{ github.event.action != 'maint71-review-reassessment' && inputs.agents_guard_recovery_json == '' }}
+    runs-on: ubuntu-latest
+    env:
+      MAINT68_RECEIPT_CACHE: ${{ github.ref == 'refs/heads/main' && '.cache/maint68-scoped-receipts' || '' }}
+    permissions:
+      actions: write
+      checks: read
+      contents: write
+      pull-requests: write
+      statuses: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup delivery renderer Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14'
+
+      - name: Restore verified native producer receipts
+        if: github.ref == 'refs/heads/main'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: .cache/maint68-scoped-receipts
+          key: maint68-receipts-v1-${{ runner.os }}-${{ hashFiles('.github/scripts/maint68_scoped_receipt.js', '.github/scripts/verifier_pending_execution.js') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            maint68-receipts-v1-${{ runner.os }}-${{ hashFiles('.github/scripts/maint68_scoped_receipt.js', '.github/scripts/verifier_pending_execution.js') }}-
+
+      - name: Install delivery renderer dependencies
+        run: python -m pip install pyyaml
+
+      - name: Setup API client
+        uses: ./.github/actions/setup-api-client
+        with:
+          github_token: ${{ github.token }}
+          owner_pr_pat: ${{ secrets.OWNER_PR_PAT }}
+          service_bot_pat: ${{ secrets.SERVICE_BOT_PAT }}
+
+      - name: Extract consumer repos from sync workflow
+        id: repos
+        run: |
+          repos=$(python scripts/list_registered_consumer_repos.py --separator ',')
+          echo "list=${repos}" >> "$GITHUB_OUTPUT"
+          echo "Extracted repos: ${repos}"
+
+      - name: Resolve immutable handoff inputs
+        id: handoff
+        env:
+          IMMUTABLE_HANDOFF_JSON: >-
+            ${{ inputs.immutable_handoff_json ||
+                github.event.client_payload.immutable_handoff_json || '' }}
+          EXPECTED_PLAN_ID_RAW: >-
+            ${{ inputs.expected_plan_id ||
+                github.event.client_payload.expected_plan_id || '' }}
+          EXPECTED_PLAN_SCOPE_RAW: >-
+            ${{ inputs.expected_plan_scope ||
+                github.event.client_payload.expected_plan_scope || '' }}
+          EXPECTED_SCOPE_BASE_SHA_RAW: >-
+            ${{ inputs.expected_scope_base_sha ||
+                github.event.client_payload.expected_scope_base_sha || '' }}
+          EXPECTED_SOURCE_COMMIT_RAW: >-
+            ${{ inputs.expected_source_commit ||
+                github.event.client_payload.expected_source_commit || '' }}
+        run: |
+          node <<'NODE'
+          const fs = require('fs');
+          const pick = (value) => String(value || '').trim();
+          let planId = pick(process.env.EXPECTED_PLAN_ID_RAW);
+          let planScope = pick(process.env.EXPECTED_PLAN_SCOPE_RAW);
+          let scopeBaseSha = pick(process.env.EXPECTED_SCOPE_BASE_SHA_RAW);
+          let sourceCommit = pick(process.env.EXPECTED_SOURCE_COMMIT_RAW);
+          const rawJson = pick(process.env.IMMUTABLE_HANDOFF_JSON);
+          if (rawJson) {
+            try {
+              const parsed = JSON.parse(rawJson);
+              if (parsed.plan_id != null) planId = pick(parsed.plan_id);
+              if (parsed.plan_scope != null) planScope = pick(parsed.plan_scope);
+              if (parsed.scope_base_sha != null) scopeBaseSha = pick(parsed.scope_base_sha);
+              if (parsed.source_commit != null) sourceCommit = pick(parsed.source_commit);
+            } catch (error) {
+              throw new Error(`immutable_handoff_json is not valid JSON: ${error.message}`);
+            }
+          }
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `expected_plan_id=${planId}\n`);
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `expected_plan_scope=${planScope}\n`);
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `expected_scope_base_sha=${scopeBaseSha}\n`);
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `expected_source_commit=${sourceCommit}\n`);
+          NODE
+
+      - name: Resolve candidate evidence mode
+        id: candidate_mode
+        env:
+          INPUT_ACTIVE_SYNC_HASH: ${{ inputs.active_sync_hash || '' }}
+          INPUT_SYNC_HASH: ${{ inputs.sync_hash || '' }}
+          DISPATCH_ACTIVE_SYNC_HASH: ${{ github.event.client_payload.active_sync_hash || '' }}
+          DISPATCH_SYNC_HASH: ${{ github.event.client_payload.sync_hash || '' }}
+        run: |
+          node <<'NODE'
+          const fs = require('fs');
+          const prefix = 'sync/workflows-';
+          const raw = [
+            process.env.INPUT_ACTIVE_SYNC_HASH,
+            process.env.INPUT_SYNC_HASH,
+            process.env.DISPATCH_ACTIVE_SYNC_HASH,
+            process.env.DISPATCH_SYNC_HASH,
+          ].map((value) => String(value || '').trim()).find(Boolean) || '';
+          const selector = raw.startsWith(prefix) ? raw.slice(prefix.length) : raw;
+          const namedSelectors = new Set(['candidate', 'campaign', 'delivery', 'dev-tool']);
+          const legacyHash = /^[0-9a-f]{12,64}$/i.test(selector);
+          if (selector && !namedSelectors.has(selector) && !legacyHash) {
+            throw new Error(
+              'active sync selector must be candidate, campaign, delivery, dev-tool, ' +
+              'or a legacy hex hash',
+            );
+          }
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `selector=${selector}\n`);
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `candidate=${selector === 'candidate'}\n`);
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `campaign=${selector === 'campaign'}\n`);
+          NODE
+
+      - name: Apply proof-bound candidate review resolutions
+        id: candidate_review_resolution
+        if: >-
+          ${{
+            (steps.candidate_mode.outputs.candidate == 'true' ||
+             steps.candidate_mode.outputs.campaign == 'true') &&
+            inputs.review_resolution_json != ''
+          }}
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          REPOS_INPUT: all
+          AUTO_MERGE_INPUT: "false"
+          DRY_RUN_INPUT: "true"
+          ACTIVE_SYNC_HASH_INPUT: ${{ steps.candidate_mode.outputs.selector }}
+          EXPECTED_PLAN_ID_INPUT: ${{ steps.handoff.outputs.expected_plan_id }}
+          EXPECTED_PLAN_SCOPE_INPUT: ${{ steps.handoff.outputs.expected_plan_scope }}
+          EXPECTED_SCOPE_BASE_SHA_INPUT: ${{ steps.handoff.outputs.expected_scope_base_sha }}
+          EXPECTED_SOURCE_COMMIT_INPUT: ${{ steps.handoff.outputs.expected_source_commit }}
+          CANARY_BASELINE_EVIDENCE_JSON: ${{ inputs.canary_baseline_evidence_json || github.event.client_payload.canary_baseline_evidence_json || '' }}
+          CAMPAIGN_NO_CHANGE_EVIDENCE_JSON: ${{ inputs.campaign_no_change_evidence_json || github.event.client_payload.campaign_no_change_evidence_json || '' }}
+          CLEANUP_BRANCHES_INPUT: "false"
+          EVIDENCE_ONLY_INPUT: "false"
+          RESOLUTION_ONLY_INPUT: "true"
+          CONSUMER_SYNC_CANARIES_PATH: config/consumer_sync_canaries.json
+          CONSUMER_SYNC_REVIEW_POLICY_PATH: config/consumer_sync_review_policy.json
+          TRUSTED_SYNC_ACTORS: stranske,stranske-automation-bot,github-actions[bot]
+          TRUSTED_REVIEW_RESOLUTION_ACTORS: stranske,stranske-automation-bot
+          REVIEW_RESOLUTION_JSON: ${{ inputs.review_resolution_json }}
+          EXCLUDED_REPOS_INPUT: stranske/Collab-Admin
+          MANUAL_RECONCILIATION_REPOS_INPUT: stranske/Collab-Admin
+          SYNC_PR_MERGE_REPORT_JSON: artifacts/sync-review-resolution-report.json
+          REGISTERED_REPOS_INPUT: ${{ steps.repos.outputs.list }}
+        with:
+          github-token: ${{ secrets.OWNER_PR_PAT }}
+          script: |
+            const { run } = require("./.github/scripts/maint71_merge_sync_prs.js");
+            await run({ github, context, core });
+
+      - name: Collect and validate canary evidence before merge
+        id: candidate_evidence
+        if: ${{ always() && steps.candidate_mode.outputs.candidate == 'true' }}
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          REPOS_INPUT: ${{ inputs.repos || github.event.client_payload.repos || 'all' }}
+          AUTO_MERGE_INPUT: "false"
+          DRY_RUN_INPUT: "true"
+          ACTIVE_SYNC_HASH_INPUT: ${{ steps.candidate_mode.outputs.selector }}
+          EXPECTED_PLAN_ID_INPUT: ${{ steps.handoff.outputs.expected_plan_id }}
+          EXPECTED_PLAN_SCOPE_INPUT: ${{ steps.handoff.outputs.expected_plan_scope }}
+          EXPECTED_SCOPE_BASE_SHA_INPUT: ${{ steps.handoff.outputs.expected_scope_base_sha }}
+          EXPECTED_SOURCE_COMMIT_INPUT: ${{ steps.handoff.outputs.expected_source_commit }}
+          CANARY_BASELINE_EVIDENCE_JSON: ${{ inputs.canary_baseline_evidence_json || github.event.client_payload.canary_baseline_evidence_json || '' }}
+          CLEANUP_BRANCHES_INPUT: "false"
+          EVIDENCE_ONLY_INPUT: "true"
+          CONSUMER_SYNC_CANARIES_PATH: config/consumer_sync_canaries.json
+          CONSUMER_SYNC_REVIEW_POLICY_PATH: config/consumer_sync_review_policy.json
+          TRUSTED_SYNC_ACTORS: stranske,stranske-automation-bot,github-actions[bot]
+          TRUSTED_REVIEW_RESOLUTION_ACTORS: stranske,stranske-automation-bot
+          REVIEW_RESOLUTION_JSON: ${{ inputs.review_resolution_json || '' }}
+          EXCLUDED_REPOS_INPUT: stranske/Collab-Admin
+          MANUAL_RECONCILIATION_REPOS_INPUT: stranske/Collab-Admin
+          SYNC_PR_MERGE_REPORT_JSON: artifacts/sync-pr-premerge-report.json
+          REGISTERED_REPOS_INPUT: ${{ steps.repos.outputs.list }}
+        with:
+          github-token: ${{ secrets.OWNER_PR_PAT }}
+          script: |
+            const { run } = require("./.github/scripts/maint71_merge_sync_prs.js");
+            await run({ github, context, core });
+
+      - name: Persist pre-merge canary evidence
+        id: candidate_artifact
+        if: ${{ always() && steps.candidate_mode.outputs.candidate == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          retention-days: 30
+          name: sync-canary-evidence-premerge
+          path: |
+            artifacts/sync-pr-premerge-report.json
+            artifacts/sync-canary-evidence.json
+          if-no-files-found: error
+
+      - name: Validate complete pre-merge canary evidence
+        id: candidate_evidence_validation
+        if: >-
+          ${{
+            always() &&
+            steps.candidate_mode.outputs.candidate == 'true' &&
+            steps.candidate_evidence.outcome == 'success' &&
+            steps.candidate_artifact.outcome == 'success'
+          }}
+        run: |
+          node <<'NODE'
+          const fs = require('fs');
+          const {
+            validateCanaryEvidence,
+          } = require('./.github/scripts/sync_pr_merge_contract.js');
+          const evidence = JSON.parse(
+            fs.readFileSync('artifacts/sync-canary-evidence.json', 'utf8'),
+          );
+          const canaryConfig = JSON.parse(
+            fs.readFileSync('config/consumer_sync_canaries.json', 'utf8'),
+          );
+          const expectedCanaries = (canaryConfig.canaries || [])
+            .map((entry) => String(entry.repo || '').trim())
+            .filter(Boolean);
+          const rows = Array.isArray(evidence) ? evidence : evidence.results;
+          const validation = validateCanaryEvidence(rows, expectedCanaries);
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `authorized=${validation.ok}\n`);
+          if (!validation.ok) {
+            console.log(
+              `Pre-merge canary evidence remains incomplete: ${validation.errors.join(', ')}`,
+            );
+          } else {
+            console.log(`Validated complete pre-merge evidence for ${validation.plan_id}`);
+          }
+          NODE
+
+      # Campaign no-change evidence pins each consumer's default-branch head. These two steps let the merge step
+      # carry a no-change verdict to a newer head that touched no plan-managed path (sync_pr_merge_contract.js
+      # noChangeCarriesToHead). Any failure here only disables the carry-over: the exact-head rule then applies.
+      - name: Check out campaign plan source
+        id: campaign_plan_source
+        if: >-
+          ${{
+            always() &&
+            steps.candidate_mode.outputs.campaign == 'true' &&
+            steps.handoff.outputs.expected_source_commit != ''
+          }}
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.handoff.outputs.expected_source_commit }}
+          path: .campaign-plan-source
+          persist-credentials: false
+          # A source-delta plan is scoped from the base..source diff, which needs history.
+          fetch-depth: ${{ steps.handoff.outputs.expected_plan_scope == 'source-delta' && '0' || '1' }}
+
+      - name: Compile campaign plan managed paths
+        if: ${{ always() && steps.campaign_plan_source.outcome == 'success' }}
+        continue-on-error: true
+        env:
+          EXPECTED_PLAN_ID: ${{ steps.handoff.outputs.expected_plan_id }}
+          EXPECTED_SOURCE_COMMIT: ${{ steps.handoff.outputs.expected_source_commit }}
+          EXPECTED_PLAN_SCOPE: ${{ steps.handoff.outputs.expected_plan_scope }}
+          EXPECTED_SCOPE_BASE_SHA: ${{ steps.handoff.outputs.expected_scope_base_sha }}
+        run: |
+          python scripts/campaign_plan_managed_paths.py \
+            --source-root .campaign-plan-source \
+            --expected-plan-id "$EXPECTED_PLAN_ID" \
+            --source-commit "$EXPECTED_SOURCE_COMMIT" \
+            --plan-scope "${EXPECTED_PLAN_SCOPE:-full}" \
+            --scope-base-sha "$EXPECTED_SCOPE_BASE_SHA" \
+            --output "$RUNNER_TEMP/campaign-plan-managed-paths.json"
+
+      - name: Check and merge sync PRs
+        id: merge
+        if: >-
+          ${{
+            always() &&
+            steps.repos.outcome == 'success' &&
+            steps.candidate_mode.outcome == 'success'
+          }}
+        # The executable lives in maint71_merge_sync_prs.js to keep this workflow
+        # below GitHub's expression-size limit.  That module owns the
+        # sync_pr_merge_contract.js selection, isTrustedGeneratedDeliveryPr,
+        # collectDeletableSyncBranches, parseBooleanInput, branch_delete_failed,
+        # runtime_ac_merge_guard.js / assertRuntimeAcMergeAllowed, and the
+        # sync-pr-merge-report report-only-mode behavior.
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          REPOS_INPUT: ${{ inputs.repos || github.event.client_payload.repos || 'all' }}
+          AUTO_MERGE_INPUT: ${{ inputs.auto_merge }}
+          DRY_RUN_INPUT: ${{ inputs.dry_run }}
+          ACTIVE_SYNC_HASH_INPUT: ${{ steps.candidate_mode.outputs.selector }}
+          EXPECTED_PLAN_ID_INPUT: ${{ steps.handoff.outputs.expected_plan_id }}
+          EXPECTED_PLAN_SCOPE_INPUT: ${{ steps.handoff.outputs.expected_plan_scope }}
+          EXPECTED_SCOPE_BASE_SHA_INPUT: ${{ steps.handoff.outputs.expected_scope_base_sha }}
+          EXPECTED_SOURCE_COMMIT_INPUT: ${{ steps.handoff.outputs.expected_source_commit }}
+          CANARY_BASELINE_EVIDENCE_JSON: ${{ inputs.canary_baseline_evidence_json || github.event.client_payload.canary_baseline_evidence_json || '' }}
+          CAMPAIGN_NO_CHANGE_EVIDENCE_JSON: ${{ inputs.campaign_no_change_evidence_json || github.event.client_payload.campaign_no_change_evidence_json || '' }}
+          CAMPAIGN_PLAN_MANAGED_PATHS_FILE: ${{ runner.temp }}/campaign-plan-managed-paths.json
+          CANDIDATE_EVIDENCE_AUTHORIZED: ${{ steps.candidate_evidence_validation.outputs.authorized || 'false' }}
+          CANDIDATE_ARTIFACT_RESULT: ${{ steps.candidate_artifact.outcome }}
+          PREPARE_ONLY_INPUT: ${{ steps.candidate_mode.outputs.candidate == 'true' || steps.candidate_mode.outputs.campaign == 'true' }}
+          CLEANUP_BRANCHES_INPUT: ${{ inputs.cleanup_branches }}
+          CONSUMER_SYNC_CANARIES_PATH: config/consumer_sync_canaries.json
+          CONSUMER_SYNC_REVIEW_POLICY_PATH: config/consumer_sync_review_policy.json
+          TRUSTED_SYNC_ACTORS: stranske,stranske-automation-bot,github-actions[bot]
+          TRUSTED_REVIEW_RESOLUTION_ACTORS: stranske,stranske-automation-bot
+          REVIEW_RESOLUTION_JSON: ${{ inputs.review_resolution_json || '' }}
+          EXCLUDED_REPOS_INPUT: stranske/Collab-Admin
+          MANUAL_RECONCILIATION_REPOS_INPUT: stranske/Collab-Admin
+          SYNC_PR_MERGE_REPORT_JSON: artifacts/sync-pr-merge-report.json
+          REGISTERED_REPOS_INPUT: ${{ steps.repos.outputs.list }}
+        with:
+          github-token: ${{ secrets.OWNER_PR_PAT }}
+          script: |
+            const { run } = require("./.github/scripts/maint71_merge_sync_prs.js");
+            await run({ github, context, core });
+
+      - name: Refresh behind dev-tool delivery bases through Maint 52
+        if: >-
+          ${{
+            always() &&
+            steps.merge.outcome == 'success' &&
+            (steps.candidate_mode.outputs.selector == 'dev-tool' ||
+             steps.candidate_mode.outputs.selector == '')
+          }}
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        with:
+          github-token: ${{ secrets.OWNER_PR_PAT || secrets.SERVICE_BOT_PAT || github.token }}
+          script: |
+            const fs = require('fs');
+            const { createTokenAwareRetry } = require(
+              './.github/scripts/github-api-with-retry.js'
+            );
+            const { withRetry } = await createTokenAwareRetry({
+              github,
+              core,
+              env: process.env,
+              task: 'maint-71-refresh-dev-tool-bases',
+              capabilities: ['actions:write'],
+            });
+            const { devToolBaseRefreshDecision } = require(
+              './.github/scripts/sync_pr_merge_contract.js'
+            );
+            const report = JSON.parse(
+              fs.readFileSync('artifacts/sync-pr-merge-report.json', 'utf8'),
+            );
+            const decision = devToolBaseRefreshDecision({ report });
+            if (!decision.eligible) {
+              core.notice(`Maint 52 refresh not requested: ${decision.errors.join(', ')}`);
+              return;
+            }
+            const activeStatuses = ['queued', 'in_progress', 'waiting', 'pending'];
+            for (const status of activeStatuses) {
+              const { data: runs } = await withRetry((client) =>
+                client.rest.actions.listWorkflowRuns({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  workflow_id: 'maint-52-sync-dev-versions.yml',
+                  status,
+                  per_page: 1,
+                }),
+              );
+              if ((runs.workflow_runs || []).length > 0) {
+                core.notice(
+                  `Maint 52 already ${status}; Maint 82 will retry this exact-head ` +
+                  `handoff from its durable campaign queue after the producer finishes`,
+                );
+                return;
+              }
+            }
+            // One frozen source per producer run. Further source groups remain
+            // in the durable exact-head handoff until this producer finishes.
+            const selected = decision.source_requests[0];
+            await withRetry((client) => client.rest.actions.createWorkflowDispatch({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              workflow_id: 'maint-52-sync-dev-versions.yml',
+              ref: context.payload.repository?.default_branch || 'main',
+              inputs: {
+                repos: selected.repositories.join(','),
+                dry_run: 'false',
+                source_sha: selected.source_commit,
+              },
+            }));
+            core.notice(`Dispatched Maint 52 producer refresh for ${selected.repositories.join(', ')} ` +
+              `from frozen source ${selected.source_commit}; ${decision.source_requests.length - 1} source groups deferred`);
+
+      - name: Authorize exact-head fleet commit
+        id: campaign_authorization
+        if: >-
+          ${{
+            always() &&
+            steps.candidate_mode.outputs.campaign == 'true' &&
+            steps.merge.outcome == 'success'
+          }}
+        env:
+          EXPECTED_PLAN_ID: ${{ steps.handoff.outputs.expected_plan_id }}
+          EXPECTED_SOURCE_COMMIT: ${{ steps.handoff.outputs.expected_source_commit }}
+          REGISTERED_REPOS_INPUT: ${{ steps.repos.outputs.list }}
+        run: |
+          node <<'NODE'
+          const fs = require('fs');
+          const {
+            buildCampaignCommitAuthorization,
+          } = require('./.github/scripts/sync_pr_merge_contract.js');
+          const report = JSON.parse(
+            fs.readFileSync('artifacts/sync-pr-merge-report.json', 'utf8'),
+          );
+          const expectedRepositories = String(process.env.REGISTERED_REPOS_INPUT || '')
+            .split(',')
+            .map((value) => value.trim())
+            .filter((value) => value && value !== 'stranske/Collab-Admin');
+          const authorization = buildCampaignCommitAuthorization({
+            report,
+            expectedRepositories,
+            planId: process.env.EXPECTED_PLAN_ID,
+            sourceCommit: process.env.EXPECTED_SOURCE_COMMIT,
+          });
+          fs.writeFileSync(
+            'artifacts/sync-campaign-commit-authorization.json',
+            `${JSON.stringify(authorization, null, 2)}\n`,
+          );
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `authorized=${authorization.authorized}\n`);
+          fs.appendFileSync(
+            process.env.GITHUB_OUTPUT,
+            `authorization_json=${JSON.stringify(authorization)}\n`,
+          );
+          if (!authorization.authorized) {
+            console.log(`Fleet commit remains held: ${authorization.errors.join(', ')}`);
+          } else {
+            console.log(`Authorized exact-head fleet commit for ${authorization.plan_id}`);
+          }
+          NODE
+
+      - name: Commit prepared sync campaign
+        id: campaign_commit
+        if: >-
+          ${{
+            always() &&
+            steps.candidate_mode.outputs.campaign == 'true' &&
+            steps.campaign_authorization.outputs.authorized == 'true'
+          }}
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          REPOS_INPUT: ${{ inputs.repos || github.event.client_payload.repos || 'all' }}
+          AUTO_MERGE_INPUT: "true"
+          DRY_RUN_INPUT: "false"
+          PREPARE_ONLY_INPUT: "false"
+          ACTIVE_SYNC_HASH_INPUT: campaign
+          EXPECTED_PLAN_ID_INPUT: ${{ steps.handoff.outputs.expected_plan_id }}
+          EXPECTED_PLAN_SCOPE_INPUT: ${{ steps.handoff.outputs.expected_plan_scope }}
+          EXPECTED_SCOPE_BASE_SHA_INPUT: ${{ steps.handoff.outputs.expected_scope_base_sha }}
+          EXPECTED_SOURCE_COMMIT_INPUT: ${{ steps.handoff.outputs.expected_source_commit }}
+          CAMPAIGN_NO_CHANGE_EVIDENCE_JSON: ${{ inputs.campaign_no_change_evidence_json || github.event.client_payload.campaign_no_change_evidence_json || '' }}
+          CAMPAIGN_COMMIT_AUTHORIZATION_JSON: ${{ steps.campaign_authorization.outputs.authorization_json }}
+          CLEANUP_BRANCHES_INPUT: ${{ inputs.cleanup_branches }}
+          SKIP_OBSOLETE_BRANCH_CLEANUP_INPUT: "true"
+          CONSUMER_SYNC_CANARIES_PATH: config/consumer_sync_canaries.json
+          CONSUMER_SYNC_REVIEW_POLICY_PATH: config/consumer_sync_review_policy.json
+          TRUSTED_SYNC_ACTORS: stranske,stranske-automation-bot,github-actions[bot]
+          TRUSTED_REVIEW_RESOLUTION_ACTORS: stranske,stranske-automation-bot
+          EXCLUDED_REPOS_INPUT: stranske/Collab-Admin
+          SYNC_PR_MERGE_REPORT_JSON: artifacts/sync-pr-merge-report.json
+          REGISTERED_REPOS_INPUT: ${{ steps.repos.outputs.list }}
+        with:
+          github-token: ${{ secrets.OWNER_PR_PAT }}
+          script: |
+            const { run } = require("./.github/scripts/maint71_merge_sync_prs.js");
+            await run({ github, context, core });
+
+      - name: Measure completed campaign efficiency
+        if: >-
+          ${{
+            always() &&
+            steps.candidate_mode.outputs.campaign == 'true' &&
+            steps.campaign_commit.outcome == 'success'
+          }}
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          CAMPAIGN_PLAN_ID: ${{ steps.handoff.outputs.expected_plan_id }}
+        with:
+          github-token: ${{ secrets.OWNER_PR_PAT || secrets.SERVICE_BOT_PAT || github.token }}
+          script: |
+            const fs = require('fs');
+            const { createTokenAwareRetry } = require(
+              './.github/scripts/github-api-with-retry.js'
+            );
+            const { github: api, paginateWithRetry, withRetry } = await createTokenAwareRetry({
+              github,
+              core,
+              env: process.env,
+              task: 'maint-71-measure-completed-campaign',
+              capabilities: ['actions:write'],
+            });
+            const report = JSON.parse(
+              fs.readFileSync('artifacts/sync-pr-merge-report.json', 'utf8'),
+            );
+            const allowed = new Set([
+              'merged',
+              'branch_deleted',
+              'branch_delete_failed',
+              'stale_closed',
+              'campaign_no_change_verified',
+            ]);
+            const incomplete = (report.results || []).filter(
+              (result) => !allowed.has(String(result.status || '')),
+            );
+            if (incomplete.length > 0) {
+              core.notice(
+                `Campaign measurement held: ${incomplete.length} delivery row(s) remain nonterminal`,
+              );
+              return;
+            }
+            const planId = String(process.env.CAMPAIGN_PLAN_ID || '').trim();
+            if (!planId) {
+              core.warning('Campaign completed without an immutable plan id; Health 83 not dispatched');
+              return;
+            }
+            const title = `Health 83 Dependency Sync Efficiency [${planId}]`;
+            const runs = await paginateWithRetry(api.rest.actions.listWorkflowRuns, {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              workflow_id: 'health-83-dependency-sync-efficiency.yml',
+              event: 'workflow_dispatch',
+              per_page: 100,
+            });
+            if (runs.some((run) => run.display_title === title)) {
+              core.notice(`Health 83 already recorded for ${planId}`);
+              return;
+            }
+            await withRetry((client) => client.rest.actions.createWorkflowDispatch({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              workflow_id: 'health-83-dependency-sync-efficiency.yml',
+              ref: context.payload.repository?.default_branch || 'main',
+              inputs: {
+                campaign_plan_id: planId,
+                trigger_reason: 'campaign-complete',
+              },
+            }));
+            core.notice(`Dispatched Health 83 completion measurement for ${planId}`);
+
+      - name: Refresh stale candidate bases
+        id: refresh_candidate
+        env:
+          TRUSTED_SYNC_ACTORS: stranske,stranske-automation-bot,github-actions[bot]
+        if: >-
+          ${{
+            always() &&
+            steps.candidate_mode.outputs.candidate == 'true' &&
+            steps.merge.outcome == 'success'
+          }}
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        with:
+          github-token: ${{ secrets.OWNER_PR_PAT || secrets.SERVICE_BOT_PAT || github.token }}
+          script: |
+            const fs = require('fs');
+            const { createTokenAwareRetry } = require(
+              './.github/scripts/github-api-with-retry.js'
+            );
+            const { withRetry } = await createTokenAwareRetry({
+              github,
+              core,
+              env: process.env,
+              task: 'maint-71-refresh-stale-candidate-bases',
+              capabilities: ['actions:write'],
+            });
+            const {
+              candidateRefreshDecision,
+            } = require('./.github/scripts/sync_pr_merge_contract.js');
+            const report = JSON.parse(
+              fs.readFileSync('artifacts/sync-pr-merge-report.json', 'utf8'),
+            );
+            const decision = candidateRefreshDecision({ report });
+            if (!decision.eligible) {
+              core.notice(`Candidate refresh not required: ${decision.errors.join(', ')}`);
+              return;
+            }
+            const { dispatchCandidateRefreshFromReport } = require('./.github/scripts/maint71_merge_sync_prs.js');
+            const config = JSON.parse(fs.readFileSync('config/consumer_sync_canaries.json', 'utf8'));
+            await dispatchCandidateRefreshFromReport({ withRetry, context, core, report,
+              trustedActors: String(process.env.TRUSTED_SYNC_ACTORS || '').split(',').filter(Boolean),
+              expectedCanaries: (config.canaries || []).map((entry) => entry.repo) });
+            fs.writeFileSync('artifacts/sync-pr-merge-report.json', JSON.stringify(report, null, 2));
+
+      - name: Refresh stale delivery bases
+        id: refresh_delivery
+        if: >-
+          ${{
+            always() &&
+            (steps.candidate_mode.outputs.selector == 'delivery' ||
+             steps.candidate_mode.outputs.campaign == 'true') &&
+            steps.merge.outcome == 'success'
+          }}
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        with:
+          github-token: ${{ secrets.OWNER_PR_PAT || secrets.SERVICE_BOT_PAT || github.token }}
+          script: |
+            const fs = require('fs');
+            const { createTokenAwareRetry } = require(
+              './.github/scripts/github-api-with-retry.js'
+            );
+            const { withRetry } = await createTokenAwareRetry({
+              github,
+              core,
+              env: process.env,
+              task: 'maint-71-refresh-stale-delivery-bases',
+              capabilities: ['actions:write'],
+            });
+            const {
+              deliveryRefreshDecision,
+            } = require('./.github/scripts/sync_pr_merge_contract.js');
+            const report = JSON.parse(
+              fs.readFileSync('artifacts/sync-pr-merge-report.json', 'utf8'),
+            );
+            const canaryConfig = JSON.parse(
+              fs.readFileSync('config/consumer_sync_canaries.json', 'utf8'),
+            );
+            const expectedCanaries = (canaryConfig.canaries || [])
+              .map((entry) => String(entry.repo || '').trim())
+              .filter(Boolean);
+            const decision = deliveryRefreshDecision({ report, expectedCanaries });
+            if (!decision.eligible) {
+              core.notice(`Delivery refresh not required: ${decision.errors.join(', ')}`);
+              return;
+            }
+            const { dispatchDeliveryRefresh } = require(
+              './.github/scripts/maint71_merge_sync_prs.js'
+            );
+            await dispatchDeliveryRefresh({
+              decision, expectedCanaries, withRetry, context, core,
+              cleanupBranches: report.inputs.cleanup_branches,
+            });
+
+      - name: Upload sync PR merge report
+        id: merge_artifact
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          retention-days: 30
+          name: sync-pr-merge-and-canary-evidence
+          path: |
+            artifacts/sync-pr-merge-report.json
+            artifacts/sync-canary-evidence.json
+            artifacts/sync-campaign-commit-authorization.json
+          if-no-files-found: warn
+
+      - name: Save verified native producer receipts
+        if: always() && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: .cache/maint68-scoped-receipts
+          key: maint68-receipts-v1-${{ runner.os }}-${{ hashFiles('.github/scripts/maint68_scoped_receipt.js', '.github/scripts/verifier_pending_execution.js') }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Promote complete exact-plan canary evidence
+        id: promote
+        if: >-
+          ${{
+            always() &&
+            steps.candidate_mode.outputs.candidate == 'true' &&
+            steps.merge_artifact.outcome == 'success' &&
+            steps.merge.outcome == 'success'
+          }}
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        with:
+          github-token: ${{ secrets.OWNER_PR_PAT || secrets.SERVICE_BOT_PAT || github.token }}
+          script: |
+            const fs = require('fs');
+            const { createTokenAwareRetry } = require(
+              './.github/scripts/github-api-with-retry.js'
+            );
+            const { withRetry } = await createTokenAwareRetry({
+              github,
+              core,
+              env: process.env,
+              task: 'maint-71-promote-canary-evidence',
+              capabilities: ['actions:write'],
+            });
+            const { dispatchCanaryPromotion } = require(
+              './.github/scripts/maint71_merge_sync_prs.js'
+            );
+            const report = JSON.parse(
+              fs.readFileSync('artifacts/sync-pr-merge-report.json', 'utf8'),
+            );
+            const evidence = JSON.parse(
+              fs.readFileSync('artifacts/sync-canary-evidence.json', 'utf8'),
+            );
+            const canaryConfig = JSON.parse(
+              fs.readFileSync('config/consumer_sync_canaries.json', 'utf8'),
+            );
+            // The helper preserves the exact-head prepared/recovered gate
+            // and records every dispatch disposition in the summary.
+            await dispatchCanaryPromotion({
+              report, evidence,
+              expectedCanaries: canaryConfig.canaries.map((entry) => entry.repo),
+              withRetry, context, core,
+            });
+
+      - name: Notify continuation completion
+        if: ${{ success() && (inputs.continuation_key || github.event.client_payload.continuation_key || '') != '' }}
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        with:
+          github-token: ${{ secrets.OWNER_PR_PAT || secrets.SERVICE_BOT_PAT || github.token }}
+          script: |
+            // Notification is not a completion receipt. Maint 82 reads this
+            // exact canonical run and acknowledges only terminal success.
+            try {
+              await github.rest.repos.createDispatchEvent({
+                ...context.repo, event_type: 'sync-dependabot-campaign',
+                client_payload: { continuation_completion_run_id: context.runId },
+              });
+            } catch (error) {
+              // # best-effort: notification grants no authority; the durable Maint 82 sweep reads terminal run state independently.
+              core.warning('Completion wake unavailable; drainable=existing-Maint82-sweep');
+            }
+
+      - name: Upload final rate limit incidents
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: sync-pr-rate-limit-incidents
+          path: artifacts/rate-limit-incidents.ndjson
+          if-no-files-found: ignore
+          retention-days: 14
+
+  review_reassessment:
+    if: ${{ github.event_name == 'repository_dispatch' && github.event.action == 'maint71-review-reassessment' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    concurrency:
+      group: maint71-review-reassessment-${{ github.repository }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: read
+    steps:
+      - name: Checkout trusted source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Setup API client
+        uses: ./.github/actions/setup-api-client
+        with:
+          github_token: ${{ github.token }}
+          owner_pr_pat: ${{ secrets.OWNER_PR_PAT }}
+          service_bot_pat: ${{ secrets.SERVICE_BOT_PAT }}
+
+      - name: Registered consumer repositories
+        id: registered
+        run: |
+          repos=$(python scripts/list_registered_consumer_repos.py --separator ',')
+          echo "repos=${repos}" >> "$GITHUB_OUTPUT"
+
+      - name: Request one exact-head reviewer reassessment
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          REVIEW_REASSESSMENT_JSON: ${{ github.event.client_payload.review_reassessment_json }}
+          REGISTERED_REPOS: ${{ steps.registered.outputs.repos }}
+          OWNER_PR_PAT_PRESENT: ${{ secrets.OWNER_PR_PAT != '' }}
+        with:
+          github-token: ${{ secrets.OWNER_PR_PAT }}
+          script: |
+            const fs = require('fs');
+            const retryHelpers = require(
+              './.github/scripts/github-api-with-retry.js'
+            );
+            const { runReviewReassessment } = require(
+              './.github/scripts/maint71_merge_sync_prs.js'
+            );
+            if (process.env.OWNER_PR_PAT_PRESENT !== 'true') {
+              throw new Error('Maint 71 reviewer reassessment requires OWNER_PR_PAT');
+            }
+            // The github-script client is authenticated with OWNER_PR_PAT.
+            // Never rotate a cross-repository read/comment onto GITHUB_TOKEN.
+            const withRetry = (fn, options = {}) => retryHelpers.withRetry(fn, {
+              github, core, ...options,
+            });
+            const evidence = await runReviewReassessment({
+              context, core, withRetry,
+              rawRequest: process.env.REVIEW_REASSESSMENT_JSON,
+              registeredRepos: process.env.REGISTERED_REPOS.split(',').filter(Boolean),
+              policyPath: 'config/consumer_sync_review_policy.json',
+            });
+            fs.mkdirSync('artifacts', { recursive: true });
+            fs.writeFileSync(
+              'artifacts/review-reassessment.json',
+              `${JSON.stringify(evidence, null, 2)}\n`,
+            );
+            core.summary.addRaw(
+              `Maint 71 reviewer reassessment: ${evidence.status} ` +
+              `${evidence.repository}#${evidence.pr} @ ${evidence.head_sha}; ` +
+              `${evidence.request_url}`,
+            ).write();
+
+      - name: Upload exact-head reassessment evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: maint71-review-reassessment
+          path: artifacts/review-reassessment.json
+          if-no-files-found: ignore
+          retention-days: 30

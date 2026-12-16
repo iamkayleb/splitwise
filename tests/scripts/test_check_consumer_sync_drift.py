@@ -1,0 +1,2755 @@
+import base64
+import json
+import os
+import subprocess
+import sys
+from collections import Counter
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+from scripts import check_consumer_sync_drift
+from scripts.list_registered_consumer_repos import extract_repos
+from scripts.sync_manifest_compiler import (
+    CompiledManifest,
+    ManifestEntry,
+    SkipRepo,
+    compile_manifest,
+)
+
+
+@pytest.mark.parametrize(
+    "error_type",
+    [
+        check_consumer_sync_drift.requests.ConnectionError,
+        check_consumer_sync_drift.requests.Timeout,
+    ],
+)
+@pytest.mark.parametrize("failed_stage", ["repo", "tree"])
+def test_remote_tree_transport_failure_preserves_unknown(error_type, failed_stage) -> None:
+    session = Mock()
+    session.get.side_effect = [
+        SimpleNamespace(status_code=200, json=lambda: {"default_branch": "release"}),
+        error_type("private transport details"),
+    ]
+    if failed_stage == "repo":
+        session.get.side_effect = [error_type("private transport details")]
+    operation = "repository access preflight" if failed_stage == "repo" else "repository tree fetch"
+
+    assert check_consumer_sync_drift.fetch_remote_tree(session, "owner/repo") == (
+        None,
+        f"owner/repo: {operation} failed (requests.{error_type.__name__})",
+    )
+    expected_urls = [
+        "https://api.github.com/repos/owner/repo",
+        "https://api.github.com/repos/owner/repo/git/trees/release?recursive=1",
+    ]
+    assert [call.args[0] for call in session.get.call_args_list] == (
+        expected_urls[:1] if failed_stage == "repo" else expected_urls
+    )
+
+
+def test_main_caches_failed_blob_reads_by_repo_and_sha(tmp_path, monkeypatch) -> None:
+    """A cached None is a completed read, including when Gate reuses that blob."""
+    source = tmp_path / "managed.yml"
+    source.write_text("on:\n  pull_request:\n    types: [opened, synchronize]\n")
+    entries = tuple(_make_entry(source=str(source), target=path) for path in ("a.yml", "b.yml"))
+    gate = _make_entry(
+        source=str(source),
+        target=".github/workflows/pr-00-gate.yml",
+        sync_mode="create_only",
+    )
+    compiled = SimpleNamespace(
+        to_plan=lambda: {"plan_id": "sha256:" + "a" * 64},
+        section=lambda section: (*entries, gate) if section == "workflows" else (),
+        removals=(),
+    )
+    manifest = tmp_path / "manifest.yml"
+    manifest.write_text("version: 1\n")
+    report_path = tmp_path / "nested" / "report.json"
+    summary_path = tmp_path / "nested" / "summary.md"
+    repos = ["owner/first", "owner/second"]
+    args = SimpleNamespace(
+        repos=",".join(repos),
+        manifest=str(manifest),
+        canaries="unused.json",
+        report_json=str(report_path),
+        summary=str(summary_path),
+    )
+    session = object()
+    read_blob = Mock(return_value=None)
+    monkeypatch.setattr(check_consumer_sync_drift, "parse_args", lambda: args)
+    monkeypatch.setattr(check_consumer_sync_drift, "compile_manifest", lambda _: compiled)
+    monkeypatch.setattr(check_consumer_sync_drift, "resolve_candidate_repos", lambda *_: set())
+    monkeypatch.setattr(check_consumer_sync_drift, "token_candidates", lambda: [])
+    monkeypatch.setattr(check_consumer_sync_drift, "select_read_token", lambda **_: (session, {}))
+    monkeypatch.setattr(check_consumer_sync_drift, "fetch_open_sync_prs", lambda *_: ([], None))
+    monkeypatch.setattr(
+        check_consumer_sync_drift,
+        "fetch_remote_tree",
+        lambda *_: (
+            {entry.target: {"type": "blob", "sha": "unreadable-sha"} for entry in (*entries, gate)},
+            None,
+        ),
+    )
+    monkeypatch.setattr(check_consumer_sync_drift, "remote_blob_text", read_blob)
+
+    assert check_consumer_sync_drift.main() == 1
+    assert Counter(call.args for call in read_blob.call_args_list) == Counter(
+        {(session, repo, "unreadable-sha"): 1 for repo in repos}
+    )
+    report = json.loads(report_path.read_text())
+    expected_drift = [f"{repo}: {entry.target}" for repo in repos for entry in entries]
+    expected_gate = [f"gate triggers: {repo} unknown (Gate unreadable)" for repo in repos]
+    assert {key: report[key] for key in ("drift", "missing", "errors", "gate_triggers")} == {
+        "drift": expected_drift,
+        "missing": [],
+        "errors": [],
+        "gate_triggers": expected_gate,
+    }
+    summary = summary_path.read_text()
+    for item in (*expected_drift, *expected_gate):
+        assert item in summary
+
+
+def test_registered_gate_cli_preserves_unknowns_without_read_access(tmp_path: Path) -> None:
+    """Exercise Health 68's real inputs and entry point, without mocked configuration."""
+    root = Path(__file__).resolve().parents[2]
+    env = {
+        name: value
+        for name, value in os.environ.items()
+        if name not in check_consumer_sync_drift.TOKEN_ENV_ORDER
+    }
+    registered = subprocess.run(
+        [sys.executable, "scripts/list_registered_consumer_repos.py", "--separator=,"],
+        cwd=root,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=20,
+        check=True,
+    ).stdout.strip()
+    repos = registered.split(",")
+    assert repos and all("/" in repo for repo in repos)
+    report_path = tmp_path / "report.json"
+    summary_path = tmp_path / "summary.md"
+    result = subprocess.run(
+        [
+            sys.executable,
+            "scripts/check_consumer_sync_drift.py",
+            "--repos",
+            registered,
+            "--summary",
+            str(summary_path),
+            "--report-json",
+            str(report_path),
+        ],
+        cwd=root,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=20,
+        check=False,
+    )
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    report_text = report_path.read_text(encoding="utf-8")
+    report = json.loads(report_text)
+    assert report["repos"] == repos
+    assert report["repo_count"] == len(repos)
+    assert report["errors"] == ["No GitHub token available for cross-repo reads"]
+    assert report["token_diagnostics"]["error"] == "no_token_candidates"
+    gate = next(
+        entry
+        for entry in compile_manifest(root / ".github/sync-manifest.yml", repo_root=root).section(
+            "workflows"
+        )
+        if entry.target == ".github/workflows/pr-00-gate.yml"
+    )
+    # Custom skip_repos Gates remain visible; only include_repos narrows FYI scope.
+    expected = [
+        f"gate triggers: {repo} unknown (Gate/tree unavailable)"
+        for repo in repos
+        if not gate.include_repos or repo in gate.include_repos
+    ]
+    assert expected
+    assert report["gate_triggers"] == expected
+    summary = summary_path.read_text(encoding="utf-8")
+    assert [line for line in result.stdout.splitlines() if line.startswith("gate triggers:")] == (
+        expected
+    )
+    for line in expected:
+        assert line in summary
+    assert "gate triggers: all match" not in result.stdout + result.stderr + report_text + summary
+
+
+@pytest.mark.parametrize("failed_probe", ["repo", "contents", "credentials"])
+def test_read_preflight_reports_unavailable_reads(tmp_path, monkeypatch, capsys, failed_probe):
+    """An unavailable GitHub read must produce evidence, without an uncaught exception."""
+
+    class Response:
+        status_code = 200
+
+    class Session:
+        def __init__(self):
+            self.headers = {}
+
+        def get(self, url):
+            assert failed_probe != "credentials", "Missing credentials must not issue API requests"
+            if failed_probe == "repo" or "/contents/" in url:
+                raise check_consumer_sync_drift.requests.ConnectionError("private request details")
+            return Response()
+
+    args = SimpleNamespace(
+        repos="owner/repo,owner/custom",
+        manifest=str(tmp_path / "manifest.yml"),
+        canaries="unused.json",
+        report_json=str(tmp_path / "report.json"),
+        summary=str(tmp_path / "summary.md"),
+    )
+    Path(args.manifest).write_text("version: 1\n", encoding="utf-8")
+    source = tmp_path / "gate.yml"
+    source.write_text("on:\n  pull_request:\n    types: [opened, synchronize]\n", encoding="utf-8")
+    entry = _make_entry(
+        source=str(source),
+        target=".github/workflows/pr-00-gate.yml",
+        sync_mode="create_only",
+        skip_repos=(SkipRepo(repo="owner/custom", reason="Custom Gate"),),
+    )
+    compiled = SimpleNamespace(
+        to_plan=lambda: {"plan_id": "sha256:" + "a" * 64},
+        section=lambda section: (entry,) if section == "workflows" else (),
+    )
+    monkeypatch.setattr(check_consumer_sync_drift, "parse_args", lambda: args)
+    monkeypatch.setattr(check_consumer_sync_drift, "compile_manifest", lambda _: compiled)
+    monkeypatch.setattr(check_consumer_sync_drift, "resolve_candidate_repos", lambda *_: set())
+    monkeypatch.setattr(check_consumer_sync_drift, "probe_targets", lambda *_: ["gate.yml"])
+    monkeypatch.setattr(
+        check_consumer_sync_drift,
+        "token_candidates",
+        lambda: (
+            []
+            if failed_probe == "credentials"
+            else [{"source": "test-source", "token": "test-value"}]
+        ),
+    )
+    select = check_consumer_sync_drift.select_read_token
+    monkeypatch.setattr(
+        check_consumer_sync_drift,
+        "select_read_token",
+        lambda **kwargs: select(**kwargs, session_factory=Session),
+    )
+
+    assert check_consumer_sync_drift.main() == 1
+    report_text = Path(args.report_json).read_text(encoding="utf-8")
+    report = json.loads(report_text)
+    assert report["status"] == "drift"
+    assert report["counts"]["errors"] == 1
+    diagnostics = report["token_diagnostics"]
+    assert diagnostics["selected_source"] == ""
+    if failed_probe == "credentials":
+        assert diagnostics["error"] == "no_token_candidates"
+        assert diagnostics["attempted_sources"] == []
+        assert diagnostics["rejected"] == []
+    else:
+        assert diagnostics["error"] == "no_usable_token"
+        assert "ConnectionError" in diagnostics["rejected"][0]["reason"]
+        assert ("/contents/" in diagnostics["rejected"][0]["reason"]) == (
+            failed_probe == "contents"
+        )
+    output = capsys.readouterr().out
+    expected = [
+        f"gate triggers: {repo} unknown (Gate/tree unavailable)"
+        for repo in ("owner/repo", "owner/custom")
+    ]
+    assert report["gate_triggers"] == expected
+    summary = Path(args.summary).read_text(encoding="utf-8")
+    for line in expected:
+        assert line in output
+        assert line in summary
+    assert "gate triggers: all match" not in output + report_text + summary
+    for private_detail in ("private request details", "test-value", '"token":'):
+        assert private_detail not in output + report_text + summary
+
+
+@pytest.mark.parametrize("failed_request", ["repo", "tree", "sync_pr"])
+def test_post_selection_request_failure_produces_sanitized_report(
+    tmp_path, monkeypatch, capsys, failed_request
+) -> None:
+    """Post-selection request failures must produce sanitized reports and visible uncertainty without uncaught exceptions."""
+
+    class Response:
+        status_code = 200
+
+        def json(self):
+            # For repo metadata, return default_branch
+            # For tree, return tree data
+            # For pulls, return []
+            return {"default_branch": "main", "tree": [], "truncated": False}
+
+    class FailingSession:
+        def __init__(self):
+            self.headers = {}
+            self.call_count = 0
+
+        def get(self, url):
+            self.call_count += 1
+            if failed_request == "repo" and "repos/owner/repo" in url and "/git/trees/" not in url:
+                raise check_consumer_sync_drift.requests.ConnectionError(
+                    "private connection details"
+                )
+            if failed_request == "tree" and "/git/trees/main" in url:
+                raise check_consumer_sync_drift.requests.Timeout("private timeout details")
+            if failed_request == "sync_pr" and "/pulls" in url:
+                raise check_consumer_sync_drift.requests.RequestException("private request details")
+            return Response()
+
+    args = SimpleNamespace(
+        repos="owner/repo",
+        manifest=str(tmp_path / "manifest.yml"),
+        canaries="unused.json",
+        report_json=str(tmp_path / "report.json"),
+        summary=str(tmp_path / "summary.md"),
+    )
+    Path(args.manifest).write_text("version: 1\n", encoding="utf-8")
+    source = tmp_path / "gate.yml"
+    source.write_text("on:\n  pull_request:\n    types: [opened, synchronize]\n", encoding="utf-8")
+    entry = _make_entry(
+        source=str(source),
+        target=".github/workflows/pr-00-gate.yml",
+        sync_mode="create_only",
+    )
+    compiled = SimpleNamespace(
+        to_plan=lambda: {"plan_id": "sha256:" + "a" * 64},
+        section=lambda section: (entry,) if section == "workflows" else (),
+        removals=(),
+    )
+    monkeypatch.setattr(check_consumer_sync_drift, "parse_args", lambda: args)
+    monkeypatch.setattr(check_consumer_sync_drift, "compile_manifest", lambda _: compiled)
+    monkeypatch.setattr(check_consumer_sync_drift, "resolve_candidate_repos", lambda *_: set())
+    monkeypatch.setattr(check_consumer_sync_drift, "probe_targets", lambda *_: ["gate.yml"])
+    monkeypatch.setattr(
+        check_consumer_sync_drift,
+        "token_candidates",
+        lambda: [{"source": "test-source", "token": "test-value"}],
+    )
+    select = check_consumer_sync_drift.select_read_token
+    monkeypatch.setattr(
+        check_consumer_sync_drift,
+        "select_read_token",
+        lambda **kwargs: select(**kwargs, session_factory=FailingSession),
+    )
+
+    check_consumer_sync_drift.main()
+    report_path = Path(args.report_json)
+    assert report_path.exists()
+    report_text = report_path.read_text(encoding="utf-8")
+    report = json.loads(report_text)
+    summary_path = Path(args.summary)
+    assert summary_path.exists()
+    summary = summary_path.read_text(encoding="utf-8")
+
+    output = capsys.readouterr().out
+
+    # For repo and tree failures, errors should be in the errors set
+    # For sync_pr failures, errors should be in sync_remediation.lookup_errors
+    if failed_request in ("repo", "tree"):
+        assert report["errors"]
+        # Tree failures prevent gate trigger verification
+        assert report["gate_triggers"] == [
+            "gate triggers: owner/repo unknown (Gate/tree unavailable)"
+        ]
+        assert "gate triggers: all match" not in output + report_text + summary
+    else:
+        # sync_pr failures are in sync_remediation.lookup_errors
+        assert report["sync_remediation"]["lookup_errors"]
+        # The tree is fetched successfully but is empty, so gate is still unavailable
+        assert report["gate_triggers"] == [
+            "gate triggers: owner/repo unknown (Gate/tree unavailable)"
+        ]
+        assert "gate triggers: all match" not in output + report_text + summary
+
+    # Errors are sanitized - no private details or tokens in any output
+    for exc_detail in (
+        "private connection details",
+        "private timeout details",
+        "private request details",
+        "test-value",
+        '"token":',
+    ):
+        assert exc_detail not in report_text
+        assert exc_detail not in summary
+        assert exc_detail not in output
+
+    # Gate trigger lines are present in all outputs
+    for line in report["gate_triggers"]:
+        assert line in output
+        assert line in summary
+
+
+def test_comparable_lines_ignores_leading_comment_and_blank_headers() -> None:
+    """maint-68 syncs header-insensitively; the drift checker must match so a
+    header-only difference is not reported as eternal drift (review E1)."""
+    a = "# header one\n\n# header two\nbody 1\nbody 2\n"
+    b = "# a DIFFERENT header\nbody 1\nbody 2\n"
+    assert check_consumer_sync_drift.comparable_lines(
+        a
+    ) == check_consumer_sync_drift.comparable_lines(b)
+    # A real body difference is still detected.
+    c = "# header\nbody 1\nCHANGED\n"
+    assert check_consumer_sync_drift.comparable_lines(
+        a
+    ) != check_consumer_sync_drift.comparable_lines(c)
+    # Only LEADING comment/blank lines are stripped; mid-file comments are kept.
+    assert check_consumer_sync_drift.comparable_lines("body\n# mid\nmore\n") == [
+        "body",
+        "# mid",
+        "more",
+    ]
+
+
+def test_build_report_returns_machine_readable_counts() -> None:
+    token_diagnostics = {
+        "schema": "workflows-drift-token-selection/v1",
+        "attempted_sources": ["SERVICE_BOT_PAT"],
+        "selected_source": "SERVICE_BOT_PAT",
+    }
+    report = check_consumer_sync_drift.build_report(
+        repos=["owner/b", "owner/a"],
+        drift={"owner/b: .github/workflows/a.yml"},
+        missing={"owner/a: .github/scripts/a.js"},
+        errors=set(),
+        obsolete={"owner/a: old.yml"},
+        token_diagnostics=token_diagnostics,
+    )
+
+    assert report["schema"] == "workflows-consumer-sync-drift/v1"
+    assert report["status"] == "drift"
+    assert report["repo_count"] == 2
+    assert report["counts"] == {
+        "drift": 1,
+        "missing": 1,
+        "errors": 0,
+        "obsolete": 1,
+        "unmeasured_create_only": 0,
+    }
+    assert report["repo_summaries"] == {
+        "owner/a": {"drift": 0, "missing": 1, "errors": 0, "obsolete": 1},
+        "owner/b": {"drift": 1, "missing": 0, "errors": 0, "obsolete": 0},
+    }
+    assert report["repo_summary_count"] == 2
+    assert report["top_repo_gaps"] == [
+        {"repo": "owner/a", "total": 2, "drift": 0, "missing": 1, "errors": 0, "obsolete": 1},
+        {"repo": "owner/b", "total": 1, "drift": 1, "missing": 0, "errors": 0, "obsolete": 0},
+    ]
+    assert report["path_prefix_counts"] == {
+        "drift": {".github/workflows": 1},
+        "missing": {".github/scripts": 1},
+        "errors": {},
+        "obsolete": {"old.yml": 1},
+    }
+    assert report["follow_up"] == {
+        "workflow": "maint-68-sync-consumer-repos.yml",
+        "all_repos_command": (
+            "gh workflow run maint-68-sync-consumer-repos.yml --repo stranske/Workflows --ref main"
+        ),
+        "targeted_repos_command": (
+            "gh workflow run maint-68-sync-consumer-repos.yml "
+            "--repo stranske/Workflows --ref main -f phase=preview "
+            "-f repos=owner/a,owner/b"
+        ),
+    }
+    assert report["summary_limits"]["content_error_threshold_per_repo"] == 5
+    assert report["sync_remediation"]["state"] == "drift"
+    assert report["sync_remediation"]["repo_states"]["owner/a"]["state"] == "untracked_drift"
+    assert report["drift"] == ["owner/b: .github/workflows/a.yml"]
+    assert report["token_diagnostics"] == token_diagnostics
+
+
+def test_report_counts_create_only_exclusions(tmp_path, monkeypatch) -> None:
+    """Create-only reporting includes repos whose tree retrieval failed."""
+    source = tmp_path / ".github" / "workflows" / "example.yml"
+    source.parent.mkdir(parents=True)
+    source.write_text("name: Example\n", encoding="utf-8")
+    manifest = tmp_path / "sync-manifest.yml"
+    manifest.write_text("version: 1\n", encoding="utf-8")
+    report_path = tmp_path / "report.json"
+    entry = _make_entry(
+        source=str(source),
+        target=".github/workflows/example.yml",
+        sync_mode="create_only",
+    )
+    compiled = SimpleNamespace(
+        to_plan=lambda: {"plan_id": "sha256:" + "a" * 64},
+        section=lambda section: (entry,) if section == "workflows" else (),
+        removals=(),
+    )
+    args = SimpleNamespace(
+        repos="owner/a,owner/b",
+        manifest=str(manifest),
+        canaries="unused.json",
+        report_json=str(report_path),
+        summary="",
+    )
+
+    monkeypatch.setattr(check_consumer_sync_drift, "COPY_SYNCED_SECTIONS", ("workflows",))
+    monkeypatch.setattr(check_consumer_sync_drift, "parse_args", lambda: args)
+    monkeypatch.setattr(check_consumer_sync_drift, "token_candidates", lambda: [{"token": "x"}])
+    monkeypatch.setattr(check_consumer_sync_drift, "compile_manifest", lambda _path: compiled)
+    monkeypatch.setattr(check_consumer_sync_drift, "resolve_candidate_repos", lambda *_args: set())
+    monkeypatch.setattr(
+        check_consumer_sync_drift,
+        "select_read_token",
+        lambda **_kwargs: (object(), {}),
+    )
+    monkeypatch.setattr(
+        check_consumer_sync_drift,
+        "fetch_remote_tree",
+        lambda _session, repo: (
+            ({}, None) if repo == "owner/a" else (None, "owner/b: failed to fetch remote tree")
+        ),
+    )
+    monkeypatch.setattr(
+        check_consumer_sync_drift,
+        "fetch_open_sync_prs",
+        lambda _session, _repo: ([], None),
+    )
+
+    assert check_consumer_sync_drift.main() == 1
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    assert report["counts"]["unmeasured_create_only"] == 2
+    assert report["unmeasured_create_only"] == [
+        "owner/a: .github/workflows/example.yml",
+        "owner/b: .github/workflows/example.yml",
+    ]
+    assert report["errors"] == ["owner/b: failed to fetch remote tree"]
+    assert report["status"] == "drift"
+
+
+def test_create_only_scope_exclusion_survives_remote_tree_failure(tmp_path, monkeypatch) -> None:
+    source = tmp_path / "example.yml"
+    source.write_text("name: Example\n", encoding="utf-8")
+    manifest = tmp_path / "sync-manifest.yml"
+    manifest.write_text("version: 1\n", encoding="utf-8")
+    report_path = tmp_path / "report.json"
+    entry = _make_entry(
+        source=str(source),
+        target=".github/workflows/example.yml",
+        sync_mode="create_only",
+        include_repos=("owner/a",),
+    )
+    compiled = SimpleNamespace(
+        to_plan=lambda: {"plan_id": "sha256:" + "a" * 64},
+        section=lambda section: (entry,) if section == "workflows" else (),
+        removals=(),
+    )
+    args = SimpleNamespace(
+        repos="owner/a,owner/b",
+        manifest=str(manifest),
+        canaries="unused.json",
+        report_json=str(report_path),
+        summary="",
+    )
+    monkeypatch.setattr(check_consumer_sync_drift, "COPY_SYNCED_SECTIONS", ("workflows",))
+    monkeypatch.setattr(check_consumer_sync_drift, "parse_args", lambda: args)
+    monkeypatch.setattr(check_consumer_sync_drift, "token_candidates", lambda: [{"token": "x"}])
+    monkeypatch.setattr(check_consumer_sync_drift, "compile_manifest", lambda _path: compiled)
+    monkeypatch.setattr(check_consumer_sync_drift, "resolve_candidate_repos", lambda *_args: set())
+    monkeypatch.setattr(
+        check_consumer_sync_drift,
+        "select_read_token",
+        lambda **_kwargs: (object(), {}),
+    )
+    monkeypatch.setattr(
+        check_consumer_sync_drift,
+        "fetch_remote_tree",
+        lambda _session, repo: (
+            ({}, None) if repo == "owner/a" else (None, "owner/b: failed to fetch remote tree")
+        ),
+    )
+    monkeypatch.setattr(check_consumer_sync_drift, "fetch_open_sync_prs", lambda *_args: ([], None))
+
+    assert check_consumer_sync_drift.main() == 1
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    assert report["unmeasured_create_only"] == ["owner/a: .github/workflows/example.yml"]
+    assert report["skipped"] == [
+        "owner/b: .github/workflows/example.yml (Manifest include_repos excludes repo)"
+    ]
+    assert report["errors"] == ["owner/b: failed to fetch remote tree"]
+
+
+def test_token_candidates_deduplicates_without_exposing_values() -> None:
+    candidates = check_consumer_sync_drift.token_candidates(
+        {
+            "OWNER_PR_PAT": "same-token",
+            "SERVICE_BOT_PAT": "service-token",
+            "GH_TOKEN": "same-token",
+            "GITHUB_TOKEN": "same-token",
+        }
+    )
+
+    assert candidates == [
+        {"source": "SERVICE_BOT_PAT", "token": "service-token"},
+        {"source": "OWNER_PR_PAT", "token": "same-token"},
+    ]
+
+
+class _Response:
+    def __init__(self, status_code=200, payload=None, headers=None, json_error=None):
+        self.status_code = status_code
+        self._payload = payload
+        self.headers = headers or {}
+        self._json_error = json_error
+
+    def json(self):
+        if self._json_error:
+            raise self._json_error
+        return self._payload
+
+
+class _Session:
+    def __init__(self, responses):
+        self.responses = iter(responses)
+
+    def get(self, _url):
+        return next(self.responses)
+
+
+def test_remote_blob_and_response_helpers_cover_api_error_and_decode_paths() -> None:
+    encoded = base64.b64encode(b"hello\n").decode()
+    assert (
+        check_consumer_sync_drift.remote_blob_text(
+            _Session([_Response(payload={"encoding": "base64", "content": encoded})]),
+            "owner/repo",
+            "sha",
+        )
+        == "hello\n"
+    )
+    assert (
+        check_consumer_sync_drift.remote_blob_text(
+            _Session([_Response(payload={"encoding": "utf-8", "content": "hello"})]),
+            "owner/repo",
+            "sha",
+        )
+        is None
+    )
+    assert (
+        check_consumer_sync_drift.remote_blob_text(
+            _Session([_Response(status_code=500)]), "owner/repo", "sha"
+        )
+        is None
+    )
+    assert (
+        check_consumer_sync_drift.response_failure_reason(
+            _Response(status_code=403, headers={"x-ratelimit-remaining": "0"})
+        )
+        == "rate_limited"
+    )
+    assert (
+        check_consumer_sync_drift.response_failure_reason(
+            _Response(status_code=422, payload={"message": "bad request"})
+        )
+        == "HTTP 422: bad request"
+    )
+    assert check_consumer_sync_drift.response_message(_Response(json_error=ValueError())) == ""
+
+
+def test_probe_targets_and_sync_pr_filtering_cover_manifest_and_api_shapes(tmp_path: Path) -> None:
+    directory = tmp_path / "templates"
+    directory.mkdir()
+    (directory / "child.yml").write_text("name: child\n", encoding="utf-8")
+    entries = {
+        "workflows": (
+            _make_entry(source=str(tmp_path / "missing")),
+            _make_entry(source=str(directory), sync_mode="create_only"),
+            _make_entry(source=str(directory), target=".github/workflows", is_directory=True),
+        )
+    }
+    compiled = SimpleNamespace(section=lambda section: entries.get(section, ()))
+    assert check_consumer_sync_drift.probe_targets(compiled, ["workflows"]) == [
+        ".github/workflows/child.yml"
+    ]
+
+    session = _Session(
+        [
+            _Response(
+                payload=[
+                    {"head": {"ref": "feature"}},
+                    {
+                        "number": 7,
+                        "title": "sync",
+                        "html_url": "https://example/pr/7",
+                        "head": {
+                            "ref": "sync/workflows-delivery",
+                            "repo": {"full_name": "owner/repo"},
+                        },
+                    },
+                    "not-an-object",
+                ]
+            )
+        ]
+    )
+    prs, error = check_consumer_sync_drift.fetch_open_sync_prs(session, "owner/repo")
+    assert error is None
+    assert prs == [
+        {
+            "repo": "owner/repo",
+            "number": 7,
+            "title": "sync",
+            "url": "https://example/pr/7",
+            "branch": "sync/workflows-delivery",
+            "head_sha": "",
+            "head_repo": "owner/repo",
+            "created_at": "",
+            "updated_at": "",
+        }
+    ]
+
+
+def _make_entry(
+    source: str = "AGENTS.md",
+    target: str | None = None,
+    sync_mode: str | None = None,
+    include_repos: tuple = (),
+    skip_repos: tuple = (),
+    overwrite_repos: tuple = (),
+    is_directory: bool = False,
+    template_sync: str | None = None,
+    section: str = "workflows",
+) -> ManifestEntry:
+    return ManifestEntry(
+        source=source,
+        resolved_source=source,
+        target=target if target is not None else source,
+        description="",
+        sync_mode=sync_mode,
+        include_repos=include_repos,
+        skip_repos=skip_repos,
+        overwrite_repos=overwrite_repos,
+        is_directory=is_directory,
+        template_sync=template_sync,
+        delivery="copy",
+        section=section,
+        content_sha256="sha256:" + "a" * 64,
+        effect_fingerprint="sha256:" + "b" * 64,
+    )
+
+
+def test_manifest_skip_reason_supports_repo_specific_policy() -> None:
+    entry = _make_entry(
+        source="AGENTS.md",
+        skip_repos=(SkipRepo(repo="owner/custom", reason="Uses historical Agents.md casing"),),
+    )
+
+    assert (
+        check_consumer_sync_drift.manifest_skip_reason(entry, "owner/custom")
+        == "Uses historical Agents.md casing"
+    )
+    assert check_consumer_sync_drift.manifest_skip_reason(entry, "owner/standard") == ""
+
+
+@pytest.mark.parametrize(
+    ("remote", "expected"),
+    [
+        (
+            "on:\n  pull_request:\n    types: [opened, synchronize, labeled]\n",
+            "gate triggers: owner/repo extra=['labeled']",
+        ),
+        (
+            "on:\n  pull_request:\n    types:\n      - opened\n",
+            "gate triggers: owner/repo extra=[] missing=['synchronize']",
+        ),
+        (
+            "on:\n  pull_request:\n    types: [synchronize, opened]\njobs: {}\n",
+            "gate triggers: all match",
+        ),
+        (None, "gate triggers: owner/repo unknown (Gate unreadable)"),
+        ("on: [", "gate triggers: owner/repo unknown (invalid pull_request.types)"),
+        ("on: {}", "gate triggers: owner/repo unknown (invalid pull_request.types)"),
+        (
+            "on:\n  pull_request:\n    types: opened\n",
+            "gate triggers: owner/repo unknown (invalid pull_request.types)",
+        ),
+    ],
+)
+def test_gate_trigger_fyi_compares_only_activity_types(tmp_path, remote, expected) -> None:
+    source = tmp_path / "gate.yml"
+    source.write_text("on:\n  pull_request:\n    types: [opened, synchronize]\n")
+    entry = _make_entry(source=str(source), target=".github/workflows/pr-00-gate.yml")
+    trees = {"owner/repo": {entry.target: {"type": "blob", "sha": "remote"}}}
+    assert check_consumer_sync_drift.gate_trigger_lines(
+        ["owner/repo"], entry, trees, lambda *_args: remote
+    ) == [expected]
+
+
+def test_gate_trigger_fyi_respects_exclusions_and_unknowns(tmp_path) -> None:
+    source = tmp_path / "gate.yml"
+    source.write_text("on:\n  pull_request:\n    types: [opened]\n")
+    entry = _make_entry(
+        source=str(source),
+        target=".github/workflows/pr-00-gate.yml",
+        skip_repos=(SkipRepo(repo="owner/custom", reason="Custom Gate"),),
+    )
+    trees = {
+        "owner/match": {
+            entry.target: {
+                "type": "blob",
+                "sha": check_consumer_sync_drift.git_blob_hash(source.read_bytes()),
+            }
+        }
+    }
+
+    def no_fetch(*_args):
+        pytest.fail("Identical Gates must not fetch a blob")
+
+    assert check_consumer_sync_drift.gate_trigger_lines(
+        ["owner/custom", "owner/match"], entry, trees, no_fetch
+    ) == ["gate triggers: owner/custom unknown (Gate/tree unavailable)"]
+    trees["owner/custom"] = {entry.target: {"type": "blob", "sha": "custom"}}
+    for remote, expected in [
+        (
+            "on:\n  pull_request:\n    types: [opened, labeled]\n",
+            ["gate triggers: owner/custom (custom gate, never overwritten) extra=['labeled']"],
+        ),
+        (
+            "on:\n  pull_request:\n    types: [opened]\njobs: {}\n",
+            [
+                "gate triggers: owner/custom (custom gate, never overwritten) matches",
+                "gate triggers: all match",
+            ],
+        ),
+        (None, ["gate triggers: owner/custom unknown (Gate unreadable)"]),
+        ("on: [", ["gate triggers: owner/custom unknown (invalid pull_request.types)"]),
+    ]:
+        reads = []
+
+        def read_custom(repo, sha, reads=reads, remote=remote):
+            reads.append((repo, sha))
+            return remote
+
+        assert (
+            check_consumer_sync_drift.gate_trigger_lines(
+                ["owner/custom", "owner/match"], entry, trees, read_custom
+            )
+            == expected
+        )
+        assert reads == [("owner/custom", "custom")]
+    trees["owner/custom"] = trees["owner/match"]
+    assert check_consumer_sync_drift.gate_trigger_lines(
+        ["owner/custom", "owner/match"], entry, trees, no_fetch
+    ) == [
+        "gate triggers: owner/custom (custom gate, never overwritten) matches",
+        "gate triggers: all match",
+    ]
+    assert check_consumer_sync_drift.gate_trigger_lines(
+        ["owner/match", "owner/missing"], entry, trees, no_fetch
+    ) == ["gate triggers: owner/missing unknown (Gate/tree unavailable)"]
+    source.write_text("on: [")
+    assert check_consumer_sync_drift.gate_trigger_lines(
+        ["owner/match"], entry, trees, no_fetch
+    ) == ["gate triggers: unknown (template unreadable or invalid)"]
+    source.unlink()
+    assert check_consumer_sync_drift.gate_trigger_lines(
+        ["owner/match"], entry, trees, no_fetch
+    ) == ["gate triggers: unknown (template unreadable or invalid)"]
+
+
+@pytest.mark.parametrize(
+    ("overwrite", "remote_text", "expected_gate_line"),
+    [
+        (
+            overwrite,
+            "on:\n  pull_request:\n    types: [opened, labeled]\n",
+            "gate triggers: owner/repo extra=['labeled']",
+        )
+        for overwrite in (False, True)
+    ]
+    + [
+        pytest.param(
+            True,
+            None,
+            "gate triggers: owner/repo unknown (Gate unreadable)",
+            id="cached-unreadable-blob",
+        ),
+        pytest.param(
+            True,
+            "",
+            "gate triggers: owner/repo unknown (invalid pull_request.types)",
+            id="cached-empty-blob",
+        ),
+    ],
+)
+def test_main_reports_create_only_gate_fyi_without_authorizing_sync(
+    tmp_path, monkeypatch, capsys, overwrite, remote_text, expected_gate_line
+) -> None:
+    source = tmp_path / "gate.yml"
+    source.write_text("on:\n  pull_request:\n    types: [opened]\n")
+    entry = _make_entry(
+        source=str(source),
+        target=".github/workflows/pr-00-gate.yml",
+        sync_mode="create_only",
+        overwrite_repos=("owner/repo",) if overwrite else (),
+    )
+    compiled = SimpleNamespace(
+        to_plan=lambda: {"plan_id": "sha256:" + "a" * 64},
+        section=lambda section: (entry,) if section == "workflows" else (),
+        removals=(),
+    )
+    args = SimpleNamespace(
+        repos="owner/repo",
+        manifest=str(tmp_path / "manifest.yml"),
+        canaries="unused.json",
+        report_json=str(tmp_path / "report.json"),
+        summary=str(tmp_path / "summary.md"),
+    )
+    Path(args.manifest).write_text("version: 1\n")
+    monkeypatch.setattr(check_consumer_sync_drift, "COPY_SYNCED_SECTIONS", ("workflows",))
+    monkeypatch.setattr(check_consumer_sync_drift, "parse_args", lambda: args)
+    monkeypatch.setattr(check_consumer_sync_drift, "token_candidates", lambda: [{"token": "x"}])
+    monkeypatch.setattr(check_consumer_sync_drift, "compile_manifest", lambda _path: compiled)
+    monkeypatch.setattr(check_consumer_sync_drift, "resolve_candidate_repos", lambda *_args: set())
+    monkeypatch.setattr(
+        check_consumer_sync_drift, "select_read_token", lambda **_kw: (object(), {})
+    )
+    monkeypatch.setattr(
+        check_consumer_sync_drift,
+        "fetch_remote_tree",
+        lambda *_args: ({entry.target: {"type": "blob", "sha": "remote"}}, None),
+    )
+    monkeypatch.setattr(check_consumer_sync_drift, "fetch_open_sync_prs", lambda *_args: ([], None))
+    calls = []
+
+    def read_blob(*args):
+        calls.append(args)
+        return remote_text
+
+    monkeypatch.setattr(check_consumer_sync_drift, "remote_blob_text", read_blob)
+    assert check_consumer_sync_drift.main() == int(overwrite)
+    assert len(calls) == 1, "FYI and regular comparison must share the cached blob"
+    report = json.loads(Path(args.report_json).read_text())
+    assert report["gate_triggers"] == [expected_gate_line]
+    assert expected_gate_line in capsys.readouterr().out
+    assert expected_gate_line in Path(args.summary).read_text()
+    assert report["counts"]["drift"] == int(overwrite)
+    assert report["counts"]["unmeasured_create_only"] == int(not overwrite)
+
+
+@pytest.mark.parametrize("unreadable_first", [True, False])
+def test_main_keeps_unreadable_blob_cache_scoped_to_each_repo(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, unreadable_first: bool
+) -> None:
+    """A failed read must be cached without poisoning another consumer's read."""
+    unreadable_repo = "owner/unreadable"
+    readable_repo = "owner/readable"
+    repos = [unreadable_repo, readable_repo]
+    if not unreadable_first:
+        repos.reverse()
+    source = tmp_path / "gate.yml"
+    source.write_text("on:\n  pull_request:\n    types: [opened]\n", encoding="utf-8")
+    remote_text = "# Consumer header\n" + source.read_text(encoding="utf-8")
+    remote_sha = check_consumer_sync_drift.git_blob_hash(remote_text.encode("utf-8"))
+    entry = _make_entry(
+        source=str(source),
+        target=".github/workflows/pr-00-gate.yml",
+        sync_mode="create_only",
+        overwrite_repos=tuple(repos),
+    )
+    compiled = SimpleNamespace(
+        to_plan=lambda: {"plan_id": "sha256:" + "a" * 64},
+        section=lambda section: (entry,) if section == "workflows" else (),
+        removals=(),
+    )
+    args = SimpleNamespace(
+        repos=",".join(repos),
+        manifest=str(tmp_path / "manifest.yml"),
+        canaries="unused.json",
+        report_json=str(tmp_path / "report.json"),
+        summary="",
+    )
+    Path(args.manifest).write_text("version: 1\n", encoding="utf-8")
+    session = object()
+    monkeypatch.setattr(check_consumer_sync_drift, "COPY_SYNCED_SECTIONS", ("workflows",))
+    monkeypatch.setattr(check_consumer_sync_drift, "parse_args", lambda: args)
+    monkeypatch.setattr(check_consumer_sync_drift, "token_candidates", lambda: [object()])
+    monkeypatch.setattr(check_consumer_sync_drift, "compile_manifest", lambda _path: compiled)
+    monkeypatch.setattr(check_consumer_sync_drift, "resolve_candidate_repos", lambda *_args: set())
+    monkeypatch.setattr(
+        check_consumer_sync_drift, "select_read_token", lambda **_kwargs: (session, {})
+    )
+    monkeypatch.setattr(
+        check_consumer_sync_drift,
+        "fetch_remote_tree",
+        lambda *_args: ({entry.target: {"type": "blob", "sha": remote_sha}}, None),
+    )
+    monkeypatch.setattr(check_consumer_sync_drift, "fetch_open_sync_prs", lambda *_args: ([], None))
+    calls = []
+
+    def read_blob(actual_session, repo, sha):
+        assert actual_session is session
+        calls.append((repo, sha))
+        return None if repo == unreadable_repo else remote_text
+
+    monkeypatch.setattr(check_consumer_sync_drift, "remote_blob_text", read_blob)
+
+    assert check_consumer_sync_drift.main() == 1
+    assert calls == [(repo, remote_sha) for repo in repos]
+    report = json.loads(Path(args.report_json).read_text(encoding="utf-8"))
+    assert report["drift"] == [f"{unreadable_repo}: {entry.target}"]
+    assert report["counts"]["drift"] == 1
+    assert report["counts"]["unmeasured_create_only"] == 0
+    assert report["gate_triggers"] == [
+        f"gate triggers: {unreadable_repo} unknown (Gate unreadable)"
+    ]
+
+
+@pytest.mark.parametrize("template_drift", [False, True])
+@pytest.mark.parametrize("trigger_difference", ["extra", "missing", "both", "matching"])
+def test_registered_gate_scan_preserves_create_only_and_manifest_exceptions(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys,
+    template_drift: bool,
+    trigger_difference: str,
+) -> None:
+    """Fleet trigger reporting must not make consumer-owned Gate policy actionable."""
+    root = Path(__file__).resolve().parents[2]
+    manifest = root / ".github/sync-manifest.yml"
+    registered = extract_repos(root / ".github/workflows/maint-68-sync-consumer-repos.yml")
+    compiled = compile_manifest(manifest, repo_root=root)
+    gate = next(
+        entry
+        for entry in compiled.section("workflows")
+        if entry.target == ".github/workflows/pr-00-gate.yml"
+    )
+    # Keep the real compiled Gate policy and source; unrelated files are outside this test.
+    selected = CompiledManifest(
+        version=compiled.version,
+        manifest_sha256=compiled.manifest_sha256,
+        sections={"workflows": [gate]},
+        removals=[],
+    )
+    source = Path(gate.resolved_source).read_text(encoding="utf-8")
+    custom_gate = (
+        "on:\n  pull_request:\n"
+        "    types: [opened, synchronize, reopened, ready_for_review, labeled]\n"
+        "jobs:\n  consumer-policy:\n    runs-on: ubuntu-latest\n    steps: []\n"
+    )
+    if trigger_difference in {"missing", "both"}:
+        # Missing synchronize must remain visible alone and alongside extra labeled.
+        custom_gate = custom_gate.replace("synchronize, ", "", 1)
+    if trigger_difference in {"missing", "matching"}:
+        custom_gate = custom_gate.replace(", labeled", "", 1)
+    contents = dict.fromkeys(registered, custom_gate)
+    if not template_drift:
+        contents["stranske/Template"] = source
+    shas = {
+        repo: check_consumer_sync_drift.git_blob_hash(text.encode("utf-8"))
+        for repo, text in contents.items()
+    }
+    args = SimpleNamespace(
+        repos=",".join(registered),
+        manifest=str(manifest),
+        canaries=str(root / "config/consumer_sync_canaries.json"),
+        report_json=str(tmp_path / "report.json"),
+        summary=str(tmp_path / "summary.md"),
+    )
+    monkeypatch.setattr(check_consumer_sync_drift, "parse_args", lambda: args)
+    monkeypatch.setattr(check_consumer_sync_drift, "compile_manifest", lambda _path: selected)
+    monkeypatch.setattr(
+        check_consumer_sync_drift, "select_read_token", lambda **_kwargs: (object(), {})
+    )
+    monkeypatch.setattr(
+        check_consumer_sync_drift,
+        "fetch_remote_tree",
+        lambda _session, repo: ({gate.target: {"type": "blob", "sha": shas[repo]}}, None),
+    )
+    monkeypatch.setattr(check_consumer_sync_drift, "fetch_open_sync_prs", lambda *_args: ([], None))
+    reads = []
+
+    def read_blob(_session, repo, sha):
+        assert sha == shas[repo]
+        reads.append(repo)
+        return contents[repo]
+
+    monkeypatch.setattr(check_consumer_sync_drift, "remote_blob_text", read_blob)
+
+    assert check_consumer_sync_drift.main() == int(template_drift)
+    report = json.loads(Path(args.report_json).read_text(encoding="utf-8"))
+    assert report["repos"] == registered
+    assert report["drift"] == ([f"stranske/Template: {gate.target}"] if template_drift else [])
+    assert report["unmeasured_create_only"] == sorted(
+        f"{repo}: {gate.target}"
+        for repo in registered
+        if repo not in {"stranske/Template", "stranske/Manager-Database"}
+    )
+    assert report["skipped"] == [
+        f"stranske/Manager-Database: {gate.target} ({gate.skip_repos[0].reason})"
+    ]
+    if trigger_difference == "matching":
+        # Trigger equality does not require replacing consumer jobs with the template.
+        # Template still follows overwrite policy even when its triggers already match.
+        expected_lines = [
+            "gate triggers: stranske/Manager-Database (custom gate, never overwritten) matches",
+            "gate triggers: all match",
+        ]
+    else:
+        expected_lines = [
+            f"gate triggers: {repo}"
+            + (" (custom gate, never overwritten)" if repo == "stranske/Manager-Database" else "")
+            + (" extra=[]" if trigger_difference == "missing" else " extra=['labeled']")
+            + (" missing=['synchronize']" if trigger_difference in {"missing", "both"} else "")
+            for repo in registered
+            if repo != "stranske/Template" or template_drift
+        ]
+    assert report["gate_triggers"] == expected_lines
+    assert sorted(reads) == sorted(
+        repo for repo in registered if repo != "stranske/Template" or template_drift
+    ), "Every differing Gate must be read once, including skipped and create-only consumers"
+    output = capsys.readouterr().out
+    summary = Path(args.summary).read_text(encoding="utf-8")
+    for line in expected_lines:
+        assert line in output and line in summary
+    if trigger_difference != "matching":
+        assert (
+            "gate triggers: all match" not in output + summary + Path(args.report_json).read_text()
+        )
+
+
+def test_manifest_skip_reason_honors_include_repos() -> None:
+    entry = _make_entry(source="schema.json", include_repos=("owner/selected",))
+
+    assert check_consumer_sync_drift.manifest_skip_reason(entry, "owner/selected") == ""
+    assert (
+        check_consumer_sync_drift.manifest_skip_reason(entry, "owner/other")
+        == "Manifest include_repos excludes repo"
+    )
+
+
+def test_manifest_skip_reason_uses_default_for_empty_reason() -> None:
+    entry = _make_entry(
+        source="AGENTS.md",
+        skip_repos=(SkipRepo(repo="owner/custom", reason=""),),
+    )
+    assert (
+        check_consumer_sync_drift.manifest_skip_reason(entry, "owner/custom")
+        == "Manifest skip for repo"
+    )
+
+
+def test_repo_overwrites_create_only_supports_template_override() -> None:
+    entry = _make_entry(sync_mode="create_only", overwrite_repos=("stranske/Template",))
+
+    assert check_consumer_sync_drift.repo_overwrites_create_only(entry, "stranske/Template")
+    assert not check_consumer_sync_drift.repo_overwrites_create_only(entry, "stranske/Counter_Risk")
+
+
+def test_build_report_surfaces_manifest_skips_without_failing() -> None:
+    report = check_consumer_sync_drift.build_report(
+        repos=["owner/custom"],
+        drift=set(),
+        missing=set(),
+        errors=set(),
+        obsolete=set(),
+        skipped={"owner/custom: AGENTS.md (Uses historical Agents.md casing)"},
+    )
+
+    assert report["status"] == "converged"
+    assert report["counts"] == {
+        "drift": 0,
+        "missing": 0,
+        "errors": 0,
+        "obsolete": 0,
+        "unmeasured_create_only": 0,
+    }
+    assert report["skip_count"] == 1
+    assert report["skipped"] == ["owner/custom: AGENTS.md (Uses historical Agents.md casing)"]
+    assert report["sync_remediation"]["state"] == "converged"
+
+
+def test_build_report_marks_current_sync_pr_as_covered() -> None:
+    report = check_consumer_sync_drift.build_report(
+        repos=["owner/repo"],
+        drift={"owner/repo: .github/workflows/a.yml"},
+        missing=set(),
+        errors=set(),
+        obsolete=set(),
+        open_sync_prs=[
+            {
+                "repo": "owner/repo",
+                "number": 12,
+                "url": "https://github.com/owner/repo/pull/12",
+                "branch": "sync/workflows-delivery",
+                "head_repo": "owner/repo",
+                "updated_at": "2026-04-26T01:00:00Z",
+            }
+        ],
+        current_plan_id="sha256:" + "a" * 64,
+        now=datetime(2026, 4, 26, 2, 0, tzinfo=UTC),
+    )
+
+    assert report["status"] == "covered"
+    assert report["sync_remediation"]["expected_branch"] == "sync/workflows-delivery"
+    assert report["sync_remediation"]["delivery_branch"] == "sync/workflows-delivery"
+    assert report["sync_remediation"]["repo_states"]["owner/repo"]["state"] == "covered"
+
+
+def test_build_report_accepts_the_stable_candidate_branch_only_for_canaries() -> None:
+    candidate_pr = {
+        "repo": "owner/canary",
+        "number": 13,
+        "url": "https://github.com/owner/canary/pull/13",
+        "branch": "sync/workflows-candidate",
+        "head_repo": "owner/canary",
+        "updated_at": "2026-04-26T01:00:00Z",
+    }
+    report = check_consumer_sync_drift.build_report(
+        repos=["owner/canary", "owner/regular"],
+        drift={
+            "owner/canary: .github/workflows/a.yml",
+            "owner/regular: .github/workflows/a.yml",
+        },
+        missing=set(),
+        errors=set(),
+        obsolete=set(),
+        open_sync_prs=[candidate_pr],
+        current_plan_id="sha256:" + "a" * 64,
+        candidate_repos={"owner/canary"},
+        now=datetime(2026, 4, 26, 2, 0, tzinfo=UTC),
+    )
+
+    states = report["sync_remediation"]["repo_states"]
+    assert states["owner/canary"]["state"] == "covered"
+    assert states["owner/canary"]["expected_branch"] == "sync/workflows-candidate"
+    assert states["owner/regular"]["state"] == "untracked_drift"
+    assert states["owner/regular"]["expected_branch"] == "sync/workflows-delivery"
+    assert "-f phase=preview" in report["follow_up"]["targeted_repos_command"]
+
+
+def test_build_report_blocks_unattributed_errors_and_empty_repo_sets() -> None:
+    report = check_consumer_sync_drift.build_report(
+        repos=["owner/repo"],
+        drift={"owner/repo: .github/workflows/a.yml"},
+        missing=set(),
+        errors={"sync-manifest.yml not found"},
+        obsolete=set(),
+    )
+
+    assert report["status"] == "drift"
+    assert report["sync_remediation"]["repo_states"]["owner/repo"]["state"] == "blocked"
+    assert report["sync_remediation"]["global_errors"] == ["sync-manifest.yml not found"]
+
+    # A global error must outrank the "no attributed gaps -> converged" branch,
+    # otherwise an unattributable comparison failure reads as a clean repo.
+    no_local_drift = check_consumer_sync_drift.build_report(
+        repos=["owner/repo"],
+        drift=set(),
+        missing=set(),
+        errors={"sync-manifest.yml not found"},
+        obsolete=set(),
+    )
+    assert no_local_drift["sync_remediation"]["repo_states"]["owner/repo"]["state"] == "blocked"
+
+    empty = check_consumer_sync_drift.build_report(
+        repos=[], drift=set(), missing=set(), errors=set(), obsolete=set()
+    )
+    assert empty["status"] == "drift"
+    assert empty["sync_remediation"]["global_errors"] == [
+        "no registered consumer repositories supplied"
+    ]
+
+
+def test_build_report_rejects_stale_or_untrusted_coverage() -> None:
+    base_pr = {
+        "repo": "owner/repo",
+        "number": 12,
+        "branch": "sync/workflows-delivery",
+        "head_repo": "owner/repo",
+    }
+    report = check_consumer_sync_drift.build_report(
+        repos=["owner/repo"],
+        drift={"owner/repo: .github/workflows/a.yml"},
+        missing=set(),
+        errors=set(),
+        obsolete=set(),
+        open_sync_prs=[{**base_pr, "updated_at": "2026-04-24T01:00:00Z"}],
+        current_plan_id="sha256:" + "a" * 64,
+        now=datetime(2026, 4, 26, 2, 0, tzinfo=UTC),
+    )
+    assert report["sync_remediation"]["repo_states"]["owner/repo"]["state"] == "stale"
+
+    untrusted = check_consumer_sync_drift.build_report(
+        repos=["owner/repo"],
+        drift={"owner/repo: .github/workflows/a.yml"},
+        missing=set(),
+        errors=set(),
+        obsolete=set(),
+        open_sync_prs=[
+            {
+                **base_pr,
+                "head_repo": "fork/repo",
+                "updated_at": "2026-04-26T01:00:00Z",
+            }
+        ],
+        current_plan_id="sha256:" + "a" * 64,
+        now=datetime(2026, 4, 26, 2, 0, tzinfo=UTC),
+    )
+    assert untrusted["sync_remediation"]["repo_states"]["owner/repo"]["state"] == "untracked_drift"
+
+
+def test_parse_github_timestamp_rejects_naive_values() -> None:
+    assert check_consumer_sync_drift.parse_github_timestamp("2026-04-26T01:00:00") is None
+
+
+@pytest.mark.parametrize(
+    ("offset_microseconds", "expected_state", "expected_status"),
+    [
+        pytest.param(-1, "covered", "covered", id="before-expiry"),
+        pytest.param(0, "covered", "covered", id="at-expiry"),
+        pytest.param(1, "stale", "drift", id="after-expiry"),
+    ],
+)
+def test_build_report_sync_pr_coverage_lease_boundary(
+    offset_microseconds: int, expected_state: str, expected_status: str
+) -> None:
+    sync_pr = {
+        "repo": "owner/repo",
+        "number": 12,
+        "branch": "sync/workflows-delivery",
+        "head_repo": "owner/repo",
+        "updated_at": "2026-04-25T00:00:00Z",
+    }
+    # Pin the public 36-hour lease independently of the implementation constant.
+    now = datetime(2026, 4, 26, 12, tzinfo=UTC) + timedelta(microseconds=offset_microseconds)
+
+    report = check_consumer_sync_drift.build_report(
+        repos=["owner/repo"],
+        drift={"owner/repo: README.md"},
+        missing=set(),
+        errors=set(),
+        obsolete=set(),
+        open_sync_prs=[sync_pr],
+        current_plan_id="sha256:" + "a" * 64,
+        now=now,
+    )
+
+    state = report["sync_remediation"]["repo_states"]["owner/repo"]
+    assert state["state"] == expected_state
+    assert state["pr"] == sync_pr
+    assert state["categories"] == ["drift"]
+    assert report["status"] == expected_status
+    assert report["drift"] == ["owner/repo: README.md"]
+
+
+def test_fetch_open_sync_prs_filters_to_workflows_sync_branches() -> None:
+    class Response:
+        status_code = 200
+
+        def json(self) -> list[dict[str, object]]:
+            return [
+                {
+                    "number": 5,
+                    "title": "ordinary",
+                    "html_url": "https://github.com/owner/repo/pull/5",
+                    "head": {
+                        "ref": "feature/example",
+                        "sha": "bad",
+                        "repo": {"full_name": "owner/repo"},
+                    },
+                },
+                {
+                    "number": 6,
+                    "title": "sync",
+                    "html_url": "https://github.com/owner/repo/pull/6",
+                    "head": {
+                        "ref": "sync/workflows-abc123",
+                        "sha": "good",
+                        "repo": {"full_name": "owner/repo"},
+                    },
+                    "created_at": "2026-04-26T01:00:00Z",
+                    "updated_at": "2026-04-26T02:00:00Z",
+                },
+                {
+                    "number": 7,
+                    "title": "newer sync",
+                    "html_url": "https://github.com/owner/repo/pull/7",
+                    "head": {
+                        "ref": "sync/workflows-def456",
+                        "sha": "newer",
+                        "repo": {"full_name": "owner/repo"},
+                    },
+                    "created_at": "2026-04-26T03:00:00Z",
+                    "updated_at": "2026-04-26T04:00:00Z",
+                },
+            ]
+
+    class Session:
+        requested_urls: list[str] = []
+
+        def get(self, url: str) -> Response:
+            self.requested_urls.append(url)
+            return Response()
+
+    session = Session()
+
+    prs, error = check_consumer_sync_drift.fetch_open_sync_prs(session, "owner/repo")
+
+    assert error is None
+    assert session.requested_urls == [
+        "https://api.github.com/repos/owner/repo/pulls?state=open&per_page=50"
+    ]
+    assert prs == [
+        {
+            "repo": "owner/repo",
+            "number": 7,
+            "title": "newer sync",
+            "url": "https://github.com/owner/repo/pull/7",
+            "branch": "sync/workflows-def456",
+            "head_sha": "newer",
+            "head_repo": "owner/repo",
+            "created_at": "2026-04-26T03:00:00Z",
+            "updated_at": "2026-04-26T04:00:00Z",
+        },
+        {
+            "repo": "owner/repo",
+            "number": 6,
+            "title": "sync",
+            "url": "https://github.com/owner/repo/pull/6",
+            "branch": "sync/workflows-abc123",
+            "head_sha": "good",
+            "head_repo": "owner/repo",
+            "created_at": "2026-04-26T01:00:00Z",
+            "updated_at": "2026-04-26T02:00:00Z",
+        },
+    ]
+
+
+def test_select_read_token_rejects_rate_limited_candidate() -> None:
+    class Response:
+        def __init__(self, status_code: int, message: str = "", remaining: str = "42") -> None:
+            self.status_code = status_code
+            self.headers = {"x-ratelimit-remaining": remaining}
+            self._message = message
+
+        def json(self) -> dict[str, str]:
+            return {"message": self._message}
+
+    class Session:
+        def __init__(self) -> None:
+            self.headers: dict[str, str] = {}
+
+        def get(self, url: str) -> Response:
+            token = self.headers["Authorization"].removeprefix("Bearer ")
+            if token == "rate-limited":
+                if "/contents/" in url:
+                    return Response(403, "API rate limit exceeded", "0")
+                return Response(200)
+            if token == "service-token":
+                return Response(200)
+            return Response(403, "Resource not accessible by token")
+
+    session, diagnostics = check_consumer_sync_drift.select_read_token(
+        candidates=[
+            {"source": "OWNER_PR_PAT", "token": "rate-limited"},
+            {"source": "SERVICE_BOT_PAT", "token": "service-token"},
+        ],
+        repos=["owner/repo"],
+        paths=[".github/workflows/agents.yml"],
+        session_factory=Session,
+    )
+
+    assert session is not None
+    assert diagnostics["selected_source"] == "SERVICE_BOT_PAT"
+    assert diagnostics["rejected"] == [
+        {
+            "source": "OWNER_PR_PAT",
+            "reason": (
+                "content preflight failed for owner/repo/.github/workflows/agents.yml: rate_limited"
+            ),
+        }
+    ]
+
+
+def test_select_read_token_reports_no_usable_token() -> None:
+    class Response:
+        status_code = 403
+        headers = {"x-ratelimit-remaining": "42"}
+
+        def json(self) -> dict[str, str]:
+            return {"message": "Resource not accessible by token"}
+
+    class Session:
+        def __init__(self) -> None:
+            self.headers: dict[str, str] = {}
+
+        def get(self, _url: str) -> Response:
+            return Response()
+
+    session, diagnostics = check_consumer_sync_drift.select_read_token(
+        candidates=[{"source": "GITHUB_TOKEN", "token": "repo-token"}],
+        repos=["owner/private"],
+        paths=[".github/workflows/agents.yml"],
+        session_factory=Session,
+    )
+
+    assert session is None
+    assert diagnostics["error"] == "no_usable_token"
+    assert diagnostics["selected_source"] == ""
+    assert diagnostics["rejected"] == [
+        {
+            "source": "GITHUB_TOKEN",
+            "reason": (
+                "repo preflight failed for owner/private: "
+                "HTTP 403: Resource not accessible by token"
+            ),
+        }
+    ]
+
+
+def test_probe_targets_samples_each_manifest_section(tmp_path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    workflow = (
+        tmp_path
+        / "templates"
+        / "consumer-repo"
+        / ".github"
+        / "workflows"
+        / "agents-weekly-metrics.yml"
+    )
+    script = tmp_path / ".github" / "scripts" / "keepalive_gate.js"
+    docs = tmp_path / "templates" / "consumer-repo" / "docs" / "AGENT_ISSUE_FORMAT.md"
+    workflow.parent.mkdir(parents=True)
+    script.parent.mkdir(parents=True)
+    docs.parent.mkdir(parents=True)
+    workflow.write_text("workflow\n", encoding="utf-8")
+    script.write_text("script\n", encoding="utf-8")
+    docs.write_text("docs\n", encoding="utf-8")
+
+    manifest_path = tmp_path / ".github" / "sync-manifest.yml"
+    manifest_path.parent.mkdir(parents=True, exist_ok=True)
+    manifest_path.write_text(
+        "\n".join(
+            [
+                "version: 1",
+                "workflows:",
+                "  - source: .github/workflows/agents-weekly-metrics.yml",
+                "    description: Metrics",
+                "scripts:",
+                "  - source: .github/scripts/keepalive_gate.js",
+                "    description: Gate",
+                "docs:",
+                "  - source: docs/AGENT_ISSUE_FORMAT.md",
+                "    description: Format",
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    compiled = compile_manifest(manifest_path)
+
+    assert check_consumer_sync_drift.probe_targets(compiled, ["workflows", "scripts", "docs"]) == [
+        ".github/workflows/agents-weekly-metrics.yml",
+        ".github/scripts/keepalive_gate.js",
+        "docs/AGENT_ISSUE_FORMAT.md",
+    ]
+
+
+def test_write_report_json_creates_parent_directory(tmp_path) -> None:
+    output = tmp_path / "artifacts" / "consumer-sync-drift-report.json"
+    report = check_consumer_sync_drift.build_report(
+        repos=["owner/repo"],
+        drift=set(),
+        missing=set(),
+        errors=set(),
+        obsolete=set(),
+    )
+
+    check_consumer_sync_drift.write_report_json(str(output), report)
+
+    loaded = json.loads(output.read_text(encoding="utf-8"))
+    assert loaded["schema"] == "workflows-consumer-sync-drift/v1"
+    assert loaded["status"] == "converged"
+
+
+def test_write_summary_markdown_groups_and_bounds_items(tmp_path) -> None:
+    output = tmp_path / "summary.md"
+    drift = {f"owner/repo: .github/workflows/{index}.yml" for index in range(55)}
+    open_sync_prs = [
+        {
+            "repo": "owner/repo",
+            "number": index,
+            "url": f"https://github.com/owner/repo/pull/{index}",
+            "branch": f"sync/workflows-{index}",
+        }
+        for index in range(12)
+    ]
+    report = check_consumer_sync_drift.build_report(
+        repos=["owner/repo"],
+        drift=drift,
+        missing={"owner/repo: scripts/langchain/formatter.py"},
+        errors=set(),
+        obsolete=set(),
+        open_sync_prs=open_sync_prs,
+    )
+
+    check_consumer_sync_drift.write_summary_markdown(str(output), report)
+
+    contents = output.read_text(encoding="utf-8")
+    assert "### Counts" in contents
+    assert "- drift: 55" in contents
+    assert "- unmeasured_create_only: 0" in contents
+    assert "- owner/repo: drift=55, missing=1, errors=0, obsolete=0" in contents
+    assert "- owner/repo: total=56, drift=55, missing=1, errors=0, obsolete=0" in contents
+    assert "- drift: .github/workflows=55" in contents
+    assert "gh workflow run maint-68-sync-consumer-repos.yml" in contents
+    assert "- owner/repo#0: `sync/workflows-0` https://github.com/owner/repo/pull/0" in contents
+    assert "- owner/repo#9: `sync/workflows-9` https://github.com/owner/repo/pull/9" in contents
+    assert "- owner/repo#10: `sync/workflows-10`" not in contents
+    assert "... 2 more in consumer-sync-drift-report.json" in contents
+    assert "... 5 more in consumer-sync-drift-report.json" in contents
+
+
+def test_join_remote_path_normalizes_manifest_directory_targets() -> None:
+    assert (
+        check_consumer_sync_drift.join_remote_path(
+            ".github/scripts/node_modules/minimatch/",
+            "dist/commonjs/index.js",
+        )
+        == ".github/scripts/node_modules/minimatch/dist/commonjs/index.js"
+    )
+    assert (
+        check_consumer_sync_drift.join_remote_path(
+            ".github/actions/setup-api-client/",
+            "/action.yml",
+        )
+        == ".github/actions/setup-api-client/action.yml"
+    )
+
+
+def test_git_blob_hash_matches_git_object_hash() -> None:
+    assert (
+        check_consumer_sync_drift.git_blob_hash(b"hello\n")
+        == "ce013625030ba8dba906f756967f9e9ca394464a"
+    )
+
+
+def test_local_path_for_uses_root_for_script_sources(tmp_path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    root_script = tmp_path / "scripts" / "langchain" / "issue_optimizer.py"
+    template_script = (
+        tmp_path / "templates" / "consumer-repo" / "scripts" / "langchain" / "issue_optimizer.py"
+    )
+    root_script.parent.mkdir(parents=True)
+    template_script.parent.mkdir(parents=True)
+    root_script.write_text("root source\n", encoding="utf-8")
+    template_script.write_text("stale template source\n", encoding="utf-8")
+
+    resolved = check_consumer_sync_drift.local_path_for(
+        "scripts/langchain/issue_optimizer.py", "scripts"
+    )
+    assert resolved is not None
+    assert resolved.resolve() == root_script
+
+
+def test_local_path_for_uses_templates_for_workflow_sources(tmp_path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    root_workflow = tmp_path / ".github" / "workflows" / "agents-issue-optimizer.yml"
+    template_workflow = (
+        tmp_path
+        / "templates"
+        / "consumer-repo"
+        / ".github"
+        / "workflows"
+        / "agents-issue-optimizer.yml"
+    )
+    root_workflow.parent.mkdir(parents=True)
+    template_workflow.parent.mkdir(parents=True)
+    root_workflow.write_text("orchestrator source\n", encoding="utf-8")
+    template_workflow.write_text("consumer template source\n", encoding="utf-8")
+
+    resolved = check_consumer_sync_drift.local_path_for(
+        ".github/workflows/agents-issue-optimizer.yml", "workflows"
+    )
+    assert resolved is not None
+    assert resolved.resolve() == template_workflow
+
+
+def test_local_path_for_falls_back_to_root_for_template_sections(tmp_path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    root_doc = tmp_path / "docs" / "AGENT_ISSUE_FORMAT.md"
+    root_doc.parent.mkdir(parents=True)
+    root_doc.write_text("root-only doc\n", encoding="utf-8")
+
+    resolved = check_consumer_sync_drift.local_path_for("docs/AGENT_ISSUE_FORMAT.md", "docs")
+    assert resolved is not None
+    assert resolved.resolve() == root_doc
+
+
+def test_local_path_for_without_section_preserves_legacy_fallback(tmp_path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    root_doc = tmp_path / "docs" / "contract.md"
+    template_doc = tmp_path / "templates" / "consumer-repo" / "docs" / "contract.md"
+    root_doc.parent.mkdir(parents=True)
+    template_doc.parent.mkdir(parents=True)
+    root_doc.write_text("root\n", encoding="utf-8")
+    template_doc.write_text("template\n", encoding="utf-8")
+
+    resolved = check_consumer_sync_drift.local_path_for("docs/contract.md")
+    assert resolved is not None
+    assert resolved.resolve() == template_doc
+
+    template_doc.unlink()
+    resolved = check_consumer_sync_drift.local_path_for("docs/contract.md")
+    assert resolved is not None
+    assert resolved.resolve() == root_doc
+
+
+def test_record_content_error_skips_after_threshold() -> None:
+    errors: set[str] = set()
+    counts: dict[str, int] = {}
+    skipped: set[str] = set()
+
+    for index in range(4):
+        check_consumer_sync_drift.record_content_error(
+            errors=errors,
+            repo_error_counts=counts,
+            skipped_repos=skipped,
+            repo="owner/repo",
+            target=f".github/workflows/{index}.yml",
+            status_code=403,
+            threshold=3,
+        )
+
+    assert counts == {"owner/repo": 3}
+    assert skipped == {"owner/repo"}
+    assert "owner/repo: .github/workflows/0.yml (HTTP 403)" in errors
+    assert (
+        "owner/repo: content comparison skipped after 3 HTTP errors; "
+        "last path .github/workflows/2.yml (HTTP 403)"
+    ) in errors
+    assert not any(".github/workflows/3.yml" in item for item in errors)
+
+
+def test_repo_access_error_reports_single_preflight_failure() -> None:
+    class Response:
+        status_code = 403
+
+    class Session:
+        requested_urls: list[str] = []
+
+        def get(self, url: str) -> Response:
+            self.requested_urls.append(url)
+            return Response()
+
+    session = Session()
+
+    error = check_consumer_sync_drift.repo_access_error(session, "owner/private-repo")
+
+    assert error == "owner/private-repo: repository access preflight failed (HTTP 403)"
+    assert session.requested_urls == ["https://api.github.com/repos/owner/private-repo"]
+
+
+def test_repo_access_error_allows_readable_repo() -> None:
+    class Response:
+        status_code = 200
+
+    class Session:
+        def get(self, url: str) -> Response:
+            return Response()
+
+    assert check_consumer_sync_drift.repo_access_error(Session(), "owner/repo") is None
+
+
+def test_fetch_remote_tree_uses_default_branch_tree() -> None:
+    class Response:
+        def __init__(self, status_code: int, payload: dict[str, object]) -> None:
+            self.status_code = status_code
+            self._payload = payload
+
+        def json(self) -> dict[str, object]:
+            return self._payload
+
+    class Session:
+        requested_urls: list[str] = []
+
+        def get(self, url: str) -> Response:
+            self.requested_urls.append(url)
+            if url.endswith("/repos/owner/repo"):
+                return Response(200, {"default_branch": "trunk"})
+            if url.endswith("/repos/owner/repo/git/trees/trunk?recursive=1"):
+                return Response(
+                    200,
+                    {
+                        "tree": [
+                            {"path": ".github/workflows/a.yml", "type": "blob", "sha": "abc"},
+                            {"path": ".github/workflows", "type": "tree", "sha": "def"},
+                        ],
+                        "truncated": False,
+                    },
+                )
+            return Response(404, {})
+
+    session = Session()
+
+    tree, error = check_consumer_sync_drift.fetch_remote_tree(session, "owner/repo")
+
+    assert error is None
+    assert tree == {
+        ".github/workflows/a.yml": {
+            "path": ".github/workflows/a.yml",
+            "type": "blob",
+            "sha": "abc",
+        },
+        ".github/workflows": {"path": ".github/workflows", "type": "tree", "sha": "def"},
+    }
+    assert session.requested_urls == [
+        "https://api.github.com/repos/owner/repo",
+        "https://api.github.com/repos/owner/repo/git/trees/trunk?recursive=1",
+    ]
+
+
+def test_fetch_remote_tree_reports_truncated_tree() -> None:
+    class Response:
+        status_code = 200
+
+        def json(self) -> dict[str, object]:
+            return {"default_branch": "main", "tree": [], "truncated": True}
+
+    class Session:
+        def get(self, _url: str) -> Response:
+            return Response()
+
+    tree, error = check_consumer_sync_drift.fetch_remote_tree(Session(), "owner/repo")
+
+    assert tree is None
+    assert error == "owner/repo: repository tree fetch was truncated"
+
+
+def test_fetch_remote_tree_reports_rate_limit_reason() -> None:
+    class Response:
+        status_code = 403
+        headers = {"x-ratelimit-remaining": "0"}
+
+        def json(self) -> dict[str, str]:
+            return {"message": "API rate limit exceeded"}
+
+    class Session:
+        def get(self, _url: str) -> Response:
+            return Response()
+
+    tree, error = check_consumer_sync_drift.fetch_remote_tree(Session(), "owner/repo")
+
+    assert tree is None
+    assert error == "owner/repo: repository access preflight failed (rate_limited)"
+
+
+def test_main_writes_actionable_reports_for_early_preflight_failures(tmp_path, monkeypatch) -> None:
+    """Every early exit must leave machine-readable evidence for the maintainer."""
+    # resolve_repos("") falls back to this variable; a maintainer shell must not change case one.
+    monkeypatch.delenv("REGISTERED_CONSUMER_REPOS", raising=False)
+    report_path = tmp_path / "report.json"
+    args = SimpleNamespace(
+        repos="",
+        manifest=str(tmp_path / "missing.yml"),
+        canaries=str(tmp_path / "canaries.json"),
+        report_json=str(report_path),
+        summary="",
+    )
+    monkeypatch.setattr(check_consumer_sync_drift, "parse_args", lambda: args)
+
+    assert check_consumer_sync_drift.main() == 1
+    assert json.loads(report_path.read_text(encoding="utf-8"))["errors"] == [
+        "No repos provided or found in REGISTERED_CONSUMER_REPOS"
+    ]
+
+    args.repos = "owner/repo"
+    assert check_consumer_sync_drift.main() == 1
+    assert json.loads(report_path.read_text(encoding="utf-8"))["errors"] == [
+        "sync-manifest.yml not found"
+    ]
+
+    manifest = tmp_path / "manifest.yml"
+    manifest.write_text("version: 1\n", encoding="utf-8")
+    args.manifest = str(manifest)
+    compiled = SimpleNamespace(
+        to_plan=lambda: {"plan_id": "sha256:" + "a" * 64}, section=lambda _section: ()
+    )
+    monkeypatch.setattr(check_consumer_sync_drift, "compile_manifest", lambda _path: compiled)
+    monkeypatch.setattr(check_consumer_sync_drift, "resolve_candidate_repos", lambda *_args: set())
+    monkeypatch.setattr(check_consumer_sync_drift, "token_candidates", lambda: [])
+    assert check_consumer_sync_drift.main() == 1
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    assert report["errors"] == ["No GitHub token available for cross-repo reads"]
+    assert report["token_diagnostics"]["error"] == "no_token_candidates"
+
+
+def test_main_rejects_invalid_configuration_and_unusable_tokens(tmp_path, monkeypatch) -> None:
+    manifest = tmp_path / "manifest.yml"
+    manifest.write_text("version: 1\n", encoding="utf-8")
+    report_path = tmp_path / "report.json"
+    args = SimpleNamespace(
+        repos="owner/repo",
+        manifest=str(manifest),
+        canaries=str(tmp_path / "canaries.json"),
+        report_json=str(report_path),
+        summary="",
+    )
+    compiled = SimpleNamespace(
+        to_plan=lambda: {"plan_id": "sha256:" + "a" * 64}, section=lambda _section: ()
+    )
+    monkeypatch.setattr(check_consumer_sync_drift, "parse_args", lambda: args)
+    monkeypatch.setattr(check_consumer_sync_drift, "token_candidates", lambda: [{"token": "token"}])
+
+    def invalid_manifest(_path):
+        raise check_consumer_sync_drift.ManifestCompileError(["bad manifest"])
+
+    monkeypatch.setattr(check_consumer_sync_drift, "compile_manifest", invalid_manifest)
+    assert check_consumer_sync_drift.main() == 1
+    assert json.loads(report_path.read_text(encoding="utf-8"))["errors"] == [
+        "Invalid manifest: bad manifest"
+    ]
+
+    monkeypatch.setattr(check_consumer_sync_drift, "compile_manifest", lambda _path: compiled)
+    monkeypatch.setattr(
+        check_consumer_sync_drift,
+        "resolve_candidate_repos",
+        lambda *_args: (_ for _ in ()).throw(ValueError("bad canaries")),
+    )
+    assert check_consumer_sync_drift.main() == 1
+    assert json.loads(report_path.read_text(encoding="utf-8"))["errors"] == [
+        "Invalid consumer sync canary config: bad canaries"
+    ]
+
+    monkeypatch.setattr(check_consumer_sync_drift, "resolve_candidate_repos", lambda *_args: set())
+    monkeypatch.setattr(
+        check_consumer_sync_drift,
+        "select_read_token",
+        lambda **_kwargs: (None, {"error": "no_usable_token"}),
+    )
+    assert check_consumer_sync_drift.main() == 1
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    assert report["errors"] == ["No usable GitHub token available for consumer repo contents reads"]
+    assert report["token_diagnostics"] == {"error": "no_usable_token"}
+
+
+def test_main_compares_manifest_files_and_writes_converged_summary(tmp_path, monkeypatch) -> None:
+    source = tmp_path / "source.yml"
+    source.write_text("name: Example\n", encoding="utf-8")
+    summary_path = tmp_path / "summary.md"
+    report_path = tmp_path / "report.json"
+    entry = _make_entry(source=str(source), target=".github/workflows/example.yml")
+    compiled = SimpleNamespace(
+        to_plan=lambda: {"plan_id": "sha256:" + "a" * 64},
+        section=lambda section: (entry,) if section == "workflows" else (),
+        removals=(),
+    )
+    args = SimpleNamespace(
+        repos="owner/repo",
+        manifest=str(tmp_path / "manifest.yml"),
+        canaries=str(tmp_path / "canaries.json"),
+        report_json=str(report_path),
+        summary=str(summary_path),
+    )
+    Path(args.manifest).write_text("version: 1\n", encoding="utf-8")
+    monkeypatch.setattr(check_consumer_sync_drift, "COPY_SYNCED_SECTIONS", ("workflows",))
+    monkeypatch.setattr(check_consumer_sync_drift, "parse_args", lambda: args)
+    monkeypatch.setattr(check_consumer_sync_drift, "token_candidates", lambda: [{"token": "token"}])
+    monkeypatch.setattr(check_consumer_sync_drift, "compile_manifest", lambda _path: compiled)
+    monkeypatch.setattr(check_consumer_sync_drift, "resolve_candidate_repos", lambda *_args: set())
+    monkeypatch.setattr(
+        check_consumer_sync_drift, "select_read_token", lambda **_kwargs: (object(), {})
+    )
+    monkeypatch.setattr(
+        check_consumer_sync_drift,
+        "fetch_remote_tree",
+        lambda _session, _repo: (
+            {
+                ".github/workflows/example.yml": {
+                    "type": "blob",
+                    "sha": check_consumer_sync_drift.git_blob_hash(source.read_bytes()),
+                }
+            },
+            None,
+        ),
+    )
+    monkeypatch.setattr(check_consumer_sync_drift, "fetch_open_sync_prs", lambda *_args: ([], None))
+
+    assert check_consumer_sync_drift.main() == 0
+    assert json.loads(report_path.read_text(encoding="utf-8"))["status"] == "converged"
+    assert "No drift detected." in summary_path.read_text(encoding="utf-8")
+
+
+def test_main_reports_body_drift_but_ignores_syncer_header_differences(
+    tmp_path, monkeypatch
+) -> None:
+    source = tmp_path / "source.yml"
+    source.write_text("# local header\nname: Example\n", encoding="utf-8")
+    report_path = tmp_path / "report.json"
+    entry = _make_entry(source=str(source), target=".github/workflows/example.yml")
+    compiled = SimpleNamespace(
+        to_plan=lambda: {"plan_id": "sha256:" + "a" * 64},
+        section=lambda section: (entry,) if section == "workflows" else (),
+        removals=(),
+    )
+    args = SimpleNamespace(
+        repos="owner/repo",
+        manifest=str(tmp_path / "manifest.yml"),
+        canaries=str(tmp_path / "canaries.json"),
+        report_json=str(report_path),
+        summary="",
+    )
+    Path(args.manifest).write_text("version: 1\n", encoding="utf-8")
+    monkeypatch.setattr(check_consumer_sync_drift, "COPY_SYNCED_SECTIONS", ("workflows",))
+    monkeypatch.setattr(check_consumer_sync_drift, "parse_args", lambda: args)
+    monkeypatch.setattr(check_consumer_sync_drift, "token_candidates", lambda: [{"token": "token"}])
+    monkeypatch.setattr(check_consumer_sync_drift, "compile_manifest", lambda _path: compiled)
+    monkeypatch.setattr(check_consumer_sync_drift, "resolve_candidate_repos", lambda *_args: set())
+    monkeypatch.setattr(
+        check_consumer_sync_drift, "select_read_token", lambda **_kwargs: (object(), {})
+    )
+    monkeypatch.setattr(
+        check_consumer_sync_drift,
+        "fetch_remote_tree",
+        lambda _session, _repo: (
+            {".github/workflows/example.yml": {"type": "blob", "sha": "remote-sha"}},
+            None,
+        ),
+    )
+    monkeypatch.setattr(check_consumer_sync_drift, "fetch_open_sync_prs", lambda *_args: ([], None))
+    monkeypatch.setattr(
+        check_consumer_sync_drift,
+        "remote_blob_text",
+        lambda *_args: "# remote header\nname: Example\n",
+    )
+
+    assert check_consumer_sync_drift.main() == 0
+    monkeypatch.setattr(
+        check_consumer_sync_drift, "remote_blob_text", lambda *_args: "name: Changed\n"
+    )
+    assert check_consumer_sync_drift.main() == 1
+    assert json.loads(report_path.read_text(encoding="utf-8"))["drift"] == [
+        "owner/repo: .github/workflows/example.yml"
+    ]
+
+
+def test_drift_cli_and_remote_read_boundaries(tmp_path, monkeypatch) -> None:
+    """Exercise fail-closed CLI parsing and remote-content fallback branches."""
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "check_consumer_sync_drift.py",
+            "--repos",
+            "owner/a,owner/b",
+            "--manifest",
+            "manifest.yml",
+            "--canaries",
+            "canaries.json",
+            "--summary",
+            "summary.md",
+            "--report-json",
+            "report.json",
+        ],
+    )
+    args = check_consumer_sync_drift.parse_args()
+    assert (args.repos, args.manifest, args.canaries, args.summary, args.report_json) == (
+        "owner/a,owner/b",
+        "manifest.yml",
+        "canaries.json",
+        "summary.md",
+        "report.json",
+    )
+
+    canaries = tmp_path / "canaries.json"
+    canaries.write_text('{"canaries": [{"repo": "owner/a"}]}', encoding="utf-8")
+    assert check_consumer_sync_drift.resolve_candidate_repos(str(canaries), ["owner/a"]) == {
+        "owner/a"
+    }
+    for contents in ("{}", '{"canaries": []}', '{"canaries": [{"repo": "owner/missing"}]}'):
+        canaries.write_text(contents, encoding="utf-8")
+        try:
+            check_consumer_sync_drift.resolve_candidate_repos(str(canaries), ["owner/a"])
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("invalid canary configuration must fail closed")
+
+    class Response:
+        def __init__(self, status_code=200, payload=None):
+            self.status_code = status_code
+            self._payload = payload or {}
+
+        def json(self):
+            return self._payload
+
+    class Session:
+        def __init__(self, response):
+            self.response = response
+
+        def get(self, _url):
+            return self.response
+
+    assert (
+        check_consumer_sync_drift.remote_blob_text(Session(Response(404)), "owner/a", "sha") is None
+    )
+    assert (
+        check_consumer_sync_drift.remote_blob_text(
+            Session(Response(200, {"encoding": "hex"})), "owner/a", "sha"
+        )
+        is None
+    )
+    payload = {"encoding": "base64", "content": base64.b64encode(b"name: Example\n").decode()}
+    assert (
+        check_consumer_sync_drift.remote_blob_text(
+            Session(Response(200, payload)), "owner/a", "sha"
+        )
+        == "name: Example\n"
+    )
+
+
+def test_drift_summary_renders_actionable_nested_report_data(tmp_path: Path) -> None:
+    """Do not silently drop malformed optional report sections or open-PR overflow."""
+    report_path = tmp_path / "nested" / "summary.md"
+    report = {
+        "counts": {
+            "drift": 12,
+            "missing": 0,
+            "errors": 0,
+            "obsolete": 0,
+            "unmeasured_create_only": 0,
+        },
+        "repos": ["owner/a"],
+        "repo_summaries": {
+            "owner/a": {"drift": 12, "missing": 0, "errors": 0, "obsolete": 0},
+            "bad": [],
+        },
+        "top_repo_gaps": [
+            {"repo": "owner/a", "total": 12, "drift": 12, "missing": 0, "errors": 0, "obsolete": 0},
+            "bad",
+        ],
+        "path_prefix_counts": {"drift": {"scripts": 12}, "bad": []},
+        "follow_up": {"all_repos_command": "all", "targeted_repos_command": "targeted"},
+        "sync_remediation": {
+            "open_prs": [
+                {
+                    "repo": "owner/a",
+                    "number": number,
+                    "branch": "sync/workflows-delivery",
+                    "url": "u",
+                }
+                for number in range(11)
+            ]
+        },
+        "drift": [
+            f"owner/a: scripts/{number}.py"
+            for number in range(check_consumer_sync_drift.SUMMARY_ITEM_LIMIT + 2)
+        ],
+        "missing": [],
+        "errors": [],
+        "obsolete": [],
+        "skipped": [],
+        "unmeasured_create_only": [],
+    }
+    check_consumer_sync_drift.write_summary_markdown(str(report_path), report)
+    rendered = report_path.read_text(encoding="utf-8")
+    assert "### Repo summary" in rendered
+    assert (
+        "- owner/a: drift=12, missing=0, errors=0, obsolete=0, unmeasured_create_only=0" in rendered
+    )
+    assert "### Highest-impact repos" in rendered
+    assert "- owner/a: total=12, drift=12, missing=0, errors=0, obsolete=0" in rendered
+    assert "### Path prefixes" in rendered
+    assert "- drift: scripts=12" in rendered
+    assert "### Follow-up commands" in rendered
+    assert "### Open sync PRs" in rendered
+    assert "bad" not in rendered
+    assert "... 1 more in consumer-sync-drift-report.json" in rendered
+    assert "... 2 more in consumer-sync-drift-report.json" in rendered
+    check_consumer_sync_drift.write_report_json("", report)
+
+
+def test_drift_network_helpers_fail_closed_without_readable_probe_targets() -> None:
+    """A missing credential or malformed API response must not claim a clean drift check."""
+    session, diagnostics = check_consumer_sync_drift.select_read_token(
+        candidates=[], repos=["owner/a"], paths=[]
+    )
+    assert session is None
+    assert diagnostics["error"] == "no_token_candidates"
+    session, diagnostics = check_consumer_sync_drift.select_read_token(
+        candidates=[{"source": "TOKEN", "token": "secret"}], repos=[], paths=[]
+    )
+    assert session is None
+    assert diagnostics["error"] == "no_repos_to_probe"
+
+    class Response:
+        status_code = 500
+        headers = {}
+
+        def json(self):
+            raise ValueError("not-json")
+
+    assert check_consumer_sync_drift.response_message(Response()) == ""
+    assert check_consumer_sync_drift.response_failure_reason(Response()) == "HTTP 500"
+    assert check_consumer_sync_drift.parse_github_timestamp(None) is None
+    assert check_consumer_sync_drift.parse_github_timestamp("not-a-timestamp") is None
+
+
+def test_probe_targets_skips_missing_and_create_only_entries_then_uses_directory_child(
+    tmp_path,
+) -> None:
+    """The token preflight must choose a real, remotely managed path per section."""
+    directory = tmp_path / "scripts"
+    directory.mkdir()
+    (directory / "nested.py").write_text("print('ok')\n", encoding="utf-8")
+    missing = _make_entry(source=str(tmp_path / "missing.yml"), target="missing.yml")
+    create_only = _make_entry(
+        source=str(directory), target="create-only", sync_mode="create_only", is_directory=True
+    )
+    managed_directory = _make_entry(
+        source=str(directory), target=".github/scripts", is_directory=True
+    )
+    compiled = SimpleNamespace(
+        section=lambda section: (
+            (missing, create_only, managed_directory) if section == "scripts" else ()
+        )
+    )
+
+    assert check_consumer_sync_drift.probe_targets(compiled, ["scripts"]) == [
+        ".github/scripts/nested.py"
+    ]
+
+
+def test_fetch_remote_tree_ignores_malformed_items_but_keeps_valid_entries() -> None:
+    """A malformed tree record cannot prevent valid remote paths from being compared."""
+
+    class Response:
+        status_code = 200
+
+        def __init__(self, payload):
+            self.payload = payload
+
+        def json(self):
+            return self.payload
+
+    class Session:
+        def __init__(self):
+            self.responses = iter(
+                [
+                    Response({"default_branch": "main"}),
+                    Response({"tree": ["bad", {"path": 3}, {"path": "good.yml", "sha": "abc"}]}),
+                ]
+            )
+
+        def get(self, _url):
+            return next(self.responses)
+
+    tree, error = check_consumer_sync_drift.fetch_remote_tree(Session(), "owner/repo")
+
+    assert error is None
+    assert tree == {"good.yml": {"path": "good.yml", "sha": "abc"}}
+
+
+def test_comparable_lines_all_header_comments_yield_empty() -> None:
+    assert check_consumer_sync_drift.comparable_lines("# only\n\n# comments\n") == []
+
+
+def test_remote_blob_text_returns_none_on_decode_errors() -> None:
+    class BoomSession:
+        def get(self, _url):
+            raise check_consumer_sync_drift.requests.RequestException("network")
+
+    assert check_consumer_sync_drift.remote_blob_text(BoomSession(), "owner/repo", "sha") is None
+
+    class BadDecode:
+        status_code = 200
+
+        def json(self):
+            return {"encoding": "base64", "content": base64.b64encode(b"\xff\xfe").decode()}
+
+    class Session:
+        def get(self, _url):
+            return BadDecode()
+
+    assert check_consumer_sync_drift.remote_blob_text(Session(), "owner/repo", "sha") is None
+
+
+def test_gate_trigger_skips_include_repos_exclusions(tmp_path: Path) -> None:
+    source = tmp_path / "gate.yml"
+    source.write_text(
+        "on:\n  pull_request:\n    types: [opened, synchronize]\n",
+        encoding="utf-8",
+    )
+    entry = _make_entry(
+        source=str(source),
+        target=".github/workflows/pr-00-gate.yml",
+        include_repos=["owner/keep"],
+    )
+    lines = check_consumer_sync_drift.gate_trigger_lines(
+        ["owner/keep", "owner/skip"],
+        entry,
+        {
+            "owner/keep": {
+                ".github/workflows/pr-00-gate.yml": {
+                    "type": "blob",
+                    "sha": check_consumer_sync_drift.git_blob_hash(source.read_bytes()),
+                }
+            }
+        },
+        lambda *_args: source.read_text(encoding="utf-8"),
+    )
+    assert lines == ["gate triggers: all match"]
+
+
+def test_probe_targets_stops_at_token_probe_path_limit(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(check_consumer_sync_drift, "TOKEN_PROBE_PATH_LIMIT", 1)
+    files = []
+    for index in range(2):
+        path = tmp_path / f"file-{index}.yml"
+        path.write_text(f"name: {index}\n", encoding="utf-8")
+        files.append(path)
+    entries = [
+        _make_entry(source=str(path), target=f".github/workflows/{path.name}") for path in files
+    ]
+    compiled = SimpleNamespace(
+        section=lambda section: (entries[0],) if section == "a" else (entries[1],)
+    )
+    assert check_consumer_sync_drift.probe_targets(compiled, ["a", "b"]) == [
+        ".github/workflows/file-0.yml"
+    ]
+
+
+def test_select_read_token_accepts_empty_probe_path() -> None:
+    class Response:
+        status_code = 200
+
+    class Session:
+        def __init__(self):
+            self.headers = {}
+
+        def get(self, _url):
+            return Response()
+
+    session, diagnostics = check_consumer_sync_drift.select_read_token(
+        candidates=[{"source": "TOKEN", "token": "secret"}],
+        repos=["owner/repo"],
+        paths=[],
+        session_factory=Session,
+    )
+    assert session is not None
+    assert diagnostics["selected_source"] == "TOKEN"
+
+
+def test_path_prefix_handles_unknown_and_nested_roots() -> None:
+    assert check_consumer_sync_drift.path_prefix("   ") == "unknown"
+    assert check_consumer_sync_drift.path_prefix(".github/workflows/a.yml") == ".github/workflows"
+    assert check_consumer_sync_drift.path_prefix("scripts/helpers/a.py") == "scripts/helpers"
+    assert check_consumer_sync_drift.path_prefix("README.md") == "README.md"
+
+
+def test_fetch_open_sync_prs_reports_http_failures() -> None:
+    class Response:
+        status_code = 403
+        headers = {"x-ratelimit-remaining": "0"}
+
+        def json(self):
+            return {"message": "rate limited"}
+
+    class Session:
+        def get(self, _url):
+            return Response()
+
+    prs, error = check_consumer_sync_drift.fetch_open_sync_prs(Session(), "owner/repo")
+    assert prs == []
+    assert error is not None
+    assert "sync PR lookup failed" in error
+
+
+def test_write_summary_markdown_partial_follow_up_and_zero_repo_totals(tmp_path: Path) -> None:
+    report_path = tmp_path / "summary.md"
+    report = {
+        "counts": {
+            "drift": 1,
+            "missing": 0,
+            "errors": 0,
+            "obsolete": 0,
+            "unmeasured_create_only": 0,
+        },
+        "repos": ["owner/a", "owner/b"],
+        "repo_summaries": {
+            "owner/a": {"drift": 0, "missing": 0, "errors": 0, "obsolete": 0},
+            "owner/b": {"drift": 1, "missing": 0, "errors": 0, "obsolete": 0},
+        },
+        "top_repo_gaps": [],
+        "path_prefix_counts": {"drift": {}},
+        "follow_up": {"all_repos_command": "all-only", "targeted_repos_command": ""},
+        "sync_remediation": {"open_prs": ["bad", {"repo": "owner/b", "number": 1, "branch": "b"}]},
+        "drift": ["owner/b: README.md"],
+        "missing": [],
+        "errors": [],
+        "obsolete": [],
+        "skipped": [],
+        "unmeasured_create_only": [],
+    }
+    check_consumer_sync_drift.write_summary_markdown(str(report_path), report)
+    rendered = report_path.read_text(encoding="utf-8")
+    assert "owner/a:" not in rendered.split("### Repo summary", 1)[-1].split("###", 1)[0]
+    assert "- All repos: `all-only`" in rendered
+    assert "Top repos:" not in rendered
+    assert "owner/b#1" in rendered
+
+
+def test_main_reports_missing_unexpected_binary_and_directory_drift(
+    tmp_path: Path, monkeypatch
+) -> None:
+    source_dir = tmp_path / "managed"
+    source_dir.mkdir()
+    text_file = source_dir / "keep.txt"
+    text_file.write_text("hello\n", encoding="utf-8")
+    binary_file = source_dir / "blob.bin"
+    binary_file.write_bytes(b"\xff\xfe\x00")
+    report_path = tmp_path / "report.json"
+    summary_path = tmp_path / "summary.md"
+    entry = _make_entry(source=str(source_dir), target=".github/managed", is_directory=True)
+    create_only = _make_entry(
+        source=str(text_file),
+        target=".github/create-only.txt",
+        sync_mode="create_only",
+        skip_repos=(SkipRepo(repo="owner/repo", reason="custom"),),
+    )
+    overwrite_create_only = _make_entry(
+        source=str(text_file),
+        target=".github/overwrite.txt",
+        sync_mode="create_only",
+        overwrite_repos=("owner/repo",),
+    )
+    removal = SimpleNamespace(target=".github/obsolete.yml")
+    compiled = SimpleNamespace(
+        to_plan=lambda: {"plan_id": "sha256:" + "b" * 64},
+        section=lambda section: (
+            (entry, create_only, overwrite_create_only) if section == "workflows" else ()
+        ),
+        removals=(removal,),
+    )
+    args = SimpleNamespace(
+        repos="owner/repo",
+        manifest=str(tmp_path / "manifest.yml"),
+        canaries=str(tmp_path / "canaries.json"),
+        report_json=str(report_path),
+        summary=str(summary_path),
+    )
+    Path(args.manifest).write_text("version: 1\n", encoding="utf-8")
+    monkeypatch.setattr(check_consumer_sync_drift, "COPY_SYNCED_SECTIONS", ("workflows",))
+    monkeypatch.setattr(check_consumer_sync_drift, "parse_args", lambda: args)
+    monkeypatch.setattr(check_consumer_sync_drift, "token_candidates", lambda: [{"token": "token"}])
+    monkeypatch.setattr(check_consumer_sync_drift, "compile_manifest", lambda _path: compiled)
+    monkeypatch.setattr(check_consumer_sync_drift, "resolve_candidate_repos", lambda *_args: set())
+    monkeypatch.setattr(
+        check_consumer_sync_drift, "select_read_token", lambda **_kwargs: (object(), {})
+    )
+
+    remote_tree = {
+        ".github/managed/keep.txt": {"type": "tree", "sha": ""},
+        ".github/managed/blob.bin": {"type": "blob", "sha": "remote-bin"},
+        ".github/overwrite.txt": {
+            "type": "blob",
+            "sha": check_consumer_sync_drift.git_blob_hash(text_file.read_bytes()),
+        },
+        ".github/obsolete.yml": {"type": "blob", "sha": "abc"},
+    }
+
+    monkeypatch.setattr(
+        check_consumer_sync_drift,
+        "fetch_remote_tree",
+        lambda _session, _repo: (remote_tree, None),
+    )
+    monkeypatch.setattr(
+        check_consumer_sync_drift,
+        "fetch_open_sync_prs",
+        lambda *_args: ([], "owner/repo: sync PR lookup failed"),
+    )
+    monkeypatch.setattr(
+        check_consumer_sync_drift,
+        "remote_blob_text",
+        lambda *_args: None,
+    )
+
+    assert check_consumer_sync_drift.main() == 1
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    assert report["missing"] == []
+    assert any("unexpected remote tree entry" in item for item in report["errors"])
+    assert "owner/repo: .github/managed/blob.bin" in report["drift"]
+    assert "owner/repo: .github/obsolete.yml" in report["obsolete"]
+    assert any("custom" in item for item in report["skipped"])
+    assert report["sync_remediation"]["lookup_errors"]
+
+
+def test_main_marks_missing_remote_file_and_header_insensitive_match(
+    tmp_path: Path, monkeypatch
+) -> None:
+    source = tmp_path / "source.yml"
+    source.write_text("# local\nname: Example\n", encoding="utf-8")
+    also_present = tmp_path / "other.yml"
+    also_present.write_text("name: Other\n", encoding="utf-8")
+    missing_source = tmp_path / "missing-local.yml"
+    report_path = tmp_path / "report.json"
+    present = _make_entry(source=str(source), target=".github/workflows/example.yml")
+    missing_remote = _make_entry(source=str(also_present), target=".github/workflows/other.yml")
+    absent_local = _make_entry(source=str(missing_source), target=".github/workflows/gone.yml")
+    compiled = SimpleNamespace(
+        to_plan=lambda: {"plan_id": "sha256:" + "c" * 64},
+        section=lambda section: (
+            (present, missing_remote, absent_local) if section == "workflows" else ()
+        ),
+        removals=(),
+    )
+    args = SimpleNamespace(
+        repos="owner/repo",
+        manifest=str(tmp_path / "manifest.yml"),
+        canaries=str(tmp_path / "canaries.json"),
+        report_json=str(report_path),
+        summary="",
+    )
+    Path(args.manifest).write_text("version: 1\n", encoding="utf-8")
+    monkeypatch.setattr(check_consumer_sync_drift, "COPY_SYNCED_SECTIONS", ("workflows",))
+    monkeypatch.setattr(check_consumer_sync_drift, "parse_args", lambda: args)
+    monkeypatch.setattr(check_consumer_sync_drift, "token_candidates", lambda: [{"token": "token"}])
+    monkeypatch.setattr(check_consumer_sync_drift, "compile_manifest", lambda _path: compiled)
+    monkeypatch.setattr(check_consumer_sync_drift, "resolve_candidate_repos", lambda *_args: set())
+    monkeypatch.setattr(
+        check_consumer_sync_drift, "select_read_token", lambda **_kwargs: (object(), {})
+    )
+    monkeypatch.setattr(
+        check_consumer_sync_drift,
+        "fetch_remote_tree",
+        lambda _session, _repo: (
+            {".github/workflows/example.yml": {"type": "blob", "sha": "remote-sha"}},
+            None,
+        ),
+    )
+    monkeypatch.setattr(check_consumer_sync_drift, "fetch_open_sync_prs", lambda *_args: ([], None))
+    monkeypatch.setattr(
+        check_consumer_sync_drift,
+        "remote_blob_text",
+        lambda *_args: "# remote\nname: Example\n",
+    )
+
+    assert check_consumer_sync_drift.main() == 1
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    assert any("missing local file" in item for item in report["errors"])
+    assert "owner/repo: .github/workflows/example.yml" not in report["drift"]
+    assert "owner/repo: .github/workflows/other.yml" in report["missing"]
+
+
+def test_response_message_ignores_non_string_message_field() -> None:
+    class Response:
+        def json(self) -> dict[str, object]:
+            return {"message": 429}
+
+    assert check_consumer_sync_drift.response_message(Response()) == ""
+
+
+def test_fetch_remote_tree_reports_tree_http_failure() -> None:
+    class Response:
+        def __init__(self, status_code: int, payload: dict[str, object] | None = None) -> None:
+            self.status_code = status_code
+            self.headers = {}
+            self._payload = payload or {}
+
+        def json(self) -> dict[str, object]:
+            return self._payload
+
+    class Session:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def get(self, url: str) -> Response:
+            self.calls += 1
+            if "git/trees" in url:
+                return Response(502, {"message": "bad gateway"})
+            return Response(200, {"default_branch": "main"})
+
+    tree, error = check_consumer_sync_drift.fetch_remote_tree(Session(), "owner/repo")
+
+    assert tree is None
+    assert error == "owner/repo: repository tree fetch failed (HTTP 502: bad gateway)"
+
+
+def test_probe_targets_skips_empty_managed_directories(tmp_path: Path) -> None:
+    empty_dir = tmp_path / "empty"
+    empty_dir.mkdir()
+    nested_empty = tmp_path / "nested-empty"
+    (nested_empty / "subdir").mkdir(parents=True)
+    filled = tmp_path / "filled"
+    filled.mkdir()
+    (filled / "child.yml").write_text("name: child\n", encoding="utf-8")
+    compiled = SimpleNamespace(
+        section=lambda section: (
+            (
+                _make_entry(source=str(empty_dir), target=".github/empty", is_directory=True),
+                _make_entry(
+                    source=str(nested_empty), target=".github/nested-empty", is_directory=True
+                ),
+                _make_entry(source=str(filled), target=".github/filled", is_directory=True),
+            )
+            if section == "workflows"
+            else ()
+        )
+    )
+
+    assert check_consumer_sync_drift.probe_targets(compiled, ["workflows"]) == [
+        ".github/filled/child.yml"
+    ]
+
+
+def test_write_summary_markdown_skips_malformed_optional_sections(tmp_path: Path) -> None:
+    report_path = tmp_path / "summary.md"
+    report = {
+        "counts": {
+            "drift": 1,
+            "missing": 0,
+            "errors": 0,
+            "obsolete": 0,
+            "unmeasured_create_only": 0,
+        },
+        "repos": ["owner/a"],
+        "repo_summaries": {},
+        "top_repo_gaps": [],
+        "path_prefix_counts": "not-a-dict",
+        "follow_up": "not-a-dict",
+        "sync_remediation": "not-a-dict",
+        "drift": ["owner/a: README.md"],
+        "missing": [],
+        "errors": [],
+        "obsolete": [],
+        "skipped": [],
+        "unmeasured_create_only": [],
+    }
+    check_consumer_sync_drift.write_summary_markdown(str(report_path), report)
+    rendered = report_path.read_text(encoding="utf-8")
+    assert "### Path prefixes" not in rendered
+    assert "### Follow-up commands" not in rendered
+    assert "### Open sync PRs" not in rendered
+
+
+def test_write_summary_markdown_renders_targeted_follow_up_only(tmp_path: Path) -> None:
+    report_path = tmp_path / "summary.md"
+    report = {
+        "counts": {
+            "drift": 0,
+            "missing": 0,
+            "errors": 0,
+            "obsolete": 0,
+            "unmeasured_create_only": 0,
+        },
+        "repos": ["owner/a"],
+        "repo_summaries": {},
+        "top_repo_gaps": [],
+        "path_prefix_counts": {},
+        "follow_up": {"all_repos_command": "  ", "targeted_repos_command": "only-top"},
+        "sync_remediation": {"open_prs": []},
+        "drift": [],
+        "missing": [],
+        "errors": [],
+        "obsolete": [],
+        "skipped": [],
+        "unmeasured_create_only": [],
+    }
+    check_consumer_sync_drift.write_summary_markdown(str(report_path), report)
+    rendered = report_path.read_text(encoding="utf-8")
+    assert "### Follow-up commands" in rendered
+    assert "All repos:" not in rendered
+    assert "- Top repos: `only-top`" in rendered
+
+    blank_follow_up = {
+        **report,
+        "follow_up": {"all_repos_command": "", "targeted_repos_command": "   "},
+    }
+    blank_path = tmp_path / "blank.md"
+    check_consumer_sync_drift.write_summary_markdown(str(blank_path), blank_follow_up)
+    assert "### Follow-up commands" not in blank_path.read_text(encoding="utf-8")
+
+
+def test_build_remediation_states_ignores_prs_for_unknown_repos() -> None:
+    states = check_consumer_sync_drift.build_remediation_states(
+        repos=["owner/tracked"],
+        drift={"owner/tracked: README.md"},
+        missing=set(),
+        errors=set(),
+        obsolete=set(),
+        open_sync_prs=[
+            {
+                "repo": "owner/other",
+                "number": 9,
+                "branch": "sync/workflows-delivery",
+                "head_repo": "owner/other",
+                "updated_at": "2026-04-26T01:00:00Z",
+            }
+        ],
+        sync_pr_lookup_errors=[],
+        expected_branch="sync/workflows-delivery",
+        now=datetime(2026, 4, 26, 2, 0, tzinfo=UTC),
+    )
+
+    assert set(states) == {"owner/tracked"}
+    assert states["owner/tracked"]["state"] == "untracked_drift"
+    assert "pr" not in states["owner/tracked"]
+
+
+def test_main_directory_compare_skips_subdir_entries_and_absent_removals(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Directory rglob yields subdirs (not files); removals absent remotely are ignored."""
+    source_dir = tmp_path / "managed"
+    nested = source_dir / "nested"
+    nested.mkdir(parents=True)
+    leaf = nested / "keep.txt"
+    leaf.write_text("hello\n", encoding="utf-8")
+    report_path = tmp_path / "report.json"
+    entry = _make_entry(source=str(source_dir), target=".github/managed", is_directory=True)
+    present_removal = SimpleNamespace(target=".github/obsolete.yml")
+    absent_removal = SimpleNamespace(target=".github/already-gone.yml")
+    compiled = SimpleNamespace(
+        to_plan=lambda: {"plan_id": "sha256:" + "d" * 64},
+        section=lambda section: ((entry,) if section == "workflows" else ()),
+        removals=(present_removal, absent_removal),
+    )
+    args = SimpleNamespace(
+        repos="owner/repo",
+        manifest=str(tmp_path / "manifest.yml"),
+        canaries=str(tmp_path / "canaries.json"),
+        report_json=str(report_path),
+        summary="",
+    )
+    Path(args.manifest).write_text("version: 1\n", encoding="utf-8")
+    monkeypatch.setattr(check_consumer_sync_drift, "COPY_SYNCED_SECTIONS", ("workflows",))
+    monkeypatch.setattr(check_consumer_sync_drift, "parse_args", lambda: args)
+    monkeypatch.setattr(check_consumer_sync_drift, "token_candidates", lambda: [{"token": "token"}])
+    monkeypatch.setattr(check_consumer_sync_drift, "compile_manifest", lambda _path: compiled)
+    monkeypatch.setattr(check_consumer_sync_drift, "resolve_candidate_repos", lambda *_args: set())
+    monkeypatch.setattr(
+        check_consumer_sync_drift, "select_read_token", lambda **_kwargs: (object(), {})
+    )
+    remote_tree = {
+        ".github/managed/nested/keep.txt": {
+            "type": "blob",
+            "sha": check_consumer_sync_drift.git_blob_hash(leaf.read_bytes()),
+        },
+        ".github/obsolete.yml": {"type": "blob", "sha": "abc"},
+    }
+    monkeypatch.setattr(
+        check_consumer_sync_drift,
+        "fetch_remote_tree",
+        lambda _session, _repo: (remote_tree, None),
+    )
+    monkeypatch.setattr(check_consumer_sync_drift, "fetch_open_sync_prs", lambda *_args: ([], None))
+    monkeypatch.setattr(
+        check_consumer_sync_drift,
+        "remote_blob_text",
+        lambda *_args: "hello\n",
+    )
+
+    assert check_consumer_sync_drift.main() == 1
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    assert "owner/repo: .github/obsolete.yml" in report["obsolete"]
+    assert "owner/repo: .github/already-gone.yml" not in report["obsolete"]
+    assert report["counts"]["drift"] == 0

@@ -1,0 +1,90 @@
+# Maint 39 - Test LLM Providers: Manual workflow to verify API keys work
+name: Maint 39 Test LLM Providers
+
+on:
+  workflow_dispatch:
+    inputs:
+      provider:
+        description: 'Provider to test'
+        required: true
+        default: 'all'
+        type: choice
+        options:
+          - all
+          - openai
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test-providers:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - name: Setup Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.14'
+
+      - name: Install dependencies
+        run: |
+          pip install -r tools/requirements.txt
+
+      - name: Check OPENAI_API_KEY
+        id: openai_key
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: |
+          if [ -z "${OPENAI_API_KEY:-}" ]; then
+            echo "OPENAI_API_KEY is not set;" >> "$GITHUB_STEP_SUMMARY"
+            echo "skipping OpenAI provider test." >> "$GITHUB_STEP_SUMMARY"
+            echo "available=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Check provider availability
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          CLAUDE_API_STRANSKE: ${{ secrets.CLAUDE_API_STRANSKE }}
+        run: |
+          python -c "
+          from tools.llm_provider import check_providers
+          print('Provider availability:')
+          for name, available in check_providers().items():
+              status = '✓' if available else '✗'
+              print(f'  {status} {name}')
+          "
+
+      - name: Test OpenAI
+        if: >-
+          (inputs.provider == 'all' || inputs.provider == 'openai') &&
+          steps.openai_key.outputs.available == 'true'
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: |
+          echo "Testing OpenAI provider..."
+          python -c "
+          from tools.llm_provider import get_llm_provider
+          provider = get_llm_provider(force_provider='openai')
+          result = provider.analyze_completion(
+              session_output='I fixed the bug in auth.py. Tests pass now.',
+              tasks=['Fix authentication bug'],
+          )
+          print(f'✅ OpenAI: {result.provider_used}, confidence={result.confidence:.0%}')
+          print(f'   Completed: {result.completed_tasks}')
+          "
+
+      - name: Summary
+        run: |
+          {
+            echo "## LLM Provider Test Results"
+            echo ""
+            echo "Provider test completed successfully! ✅"
+          } >> "$GITHUB_STEP_SUMMARY"

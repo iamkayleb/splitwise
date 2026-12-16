@@ -1,0 +1,2102 @@
+---
+name: Reusable 18 Autofix
+
+on:
+  workflow_call:
+    inputs:
+      opt_in_label:
+        description: 'Label to opt-in when PR is draft (should differ from clean_label)'
+        required: false
+        default: 'autofix'
+        type: string
+      commit_prefix:
+        description: 'Commit message prefix'
+        required: false
+        default: 'chore(autofix):'
+        type: string
+      clean_label:
+        description: 'Label enabling clean cosmetic mode'
+        required: false
+        default: 'autofix:clean'
+        type: string
+      pr_number:
+        description: 'Pull request number'
+        required: true
+        type: number
+      pr_head_ref:
+        description: 'Pull request head ref'
+        required: true
+        type: string
+      pr_title:
+        description: 'Pull request title'
+        required: true
+        type: string
+      pr_is_draft:
+        description: 'Whether the pull request is a draft'
+        required: true
+        type: boolean
+      pr_labels_json:
+        description: 'JSON array of pull request label names'
+        required: true
+        type: string
+      same_repo:
+        description: 'True when PR branch lives in the same repository'
+        required: true
+        type: boolean
+      caller_actor:
+        description: 'Workflow caller actor'
+        required: true
+        type: string
+      applied_label:
+        description: 'Label applied when autofix commits land'
+        required: false
+        default: 'autofix:applied'
+        type: string
+      patch_label:
+        description: 'Label applied when patch artifacts are uploaded'
+        required: false
+        default: 'autofix:patch'
+        type: string
+      trigger_conclusion:
+        description: 'Upstream workflow conclusion for auditing'
+        required: false
+        default: ''
+        type: string
+      trigger_class:
+        description: 'Trigger classification (e.g. trivial-failure)'
+        required: false
+        default: ''
+        type: string
+      trigger_reason:
+        description: 'Human readable trigger reason'
+        required: false
+        default: ''
+        type: string
+      trigger_head:
+        description: 'Head SHA associated with the trigger'
+        required: false
+        default: ''
+        type: string
+      dry_run:
+        description: 'Skip committing and pushing changes'
+        required: false
+        default: false
+        type: boolean
+      allowed_file_globs:
+        description: 'Newline-separated file globs permitted for autofix edits'
+        required: false
+        default: ''
+        type: string
+      suppress_comments:
+        description: 'Suppress PR comment posting (suppression guard)'
+        required: false
+        default: false
+        type: boolean
+    secrets:
+      service_bot_pat:
+        description: 'PAT for SERVICE_BOT to trigger workflows on autofix commits'
+        required: false
+      WORKFLOWS_APP_ID:
+        description: 'GitHub App ID for minting installation tokens'
+        required: false
+      WORKFLOWS_APP_PRIVATE_KEY:
+        description: 'GitHub App private key for minting installation tokens'
+        required: false
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: reusable-18-autofix-${{ inputs.pr_number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  autofix:
+    permissions:
+      contents: write
+      pull-requests: write
+    runs-on: ubuntu-latest
+    outputs:
+      ran: ${{ steps.finalize.outputs.ran }}
+      changed: ${{ steps.finalize.outputs.changed }}
+      remaining: ${{ steps.finalize.outputs.remaining }}
+      new: ${{ steps.finalize.outputs.new }}
+      mode: ${{ steps.finalize.outputs.mode }}
+      patch_available: ${{ steps.finalize.outputs.patch_available }}
+      delivery_mode: ${{ steps.finalize.outputs.delivery_mode }}
+      delivery_reason: ${{ steps.finalize.outputs.delivery_reason }}
+      skip_reason: ${{ steps.finalize.outputs.skip_reason }}
+      trigger_conclusion: ${{ steps.finalize.outputs.trigger_conclusion }}
+      trigger_class: ${{ steps.finalize.outputs.trigger_class }}
+      trigger_reason: ${{ steps.finalize.outputs.trigger_reason }}
+      trigger_head: ${{ steps.finalize.outputs.trigger_head }}
+      file_list: ${{ steps.finalize.outputs.file_list }}
+    env:
+      PR_NUMBER: ${{ inputs.pr_number }}
+      PR_HEAD_REF: ${{ inputs.pr_head_ref }}
+      PR_TITLE: ${{ inputs.pr_title }}
+      PR_IS_DRAFT: ${{ inputs.pr_is_draft }}
+      PR_LABELS_JSON: ${{ inputs.pr_labels_json }}
+      SAME_REPO: ${{ inputs.same_repo }}
+      CALLER_ACTOR: ${{ inputs.caller_actor }}
+      OPT_IN_LABEL: ${{ inputs.opt_in_label }}
+      APPLIED_LABEL: ${{ inputs.applied_label }}
+      PATCH_LABEL: ${{ inputs.patch_label }}
+      TRIGGER_CONCLUSION: ${{ inputs.trigger_conclusion }}
+      TRIGGER_CLASS: ${{ inputs.trigger_class }}
+      TRIGGER_REASON: ${{ inputs.trigger_reason }}
+      TRIGGER_HEAD: ${{ inputs.trigger_head }}
+      ALLOWED_FILE_GLOBS: ${{ inputs.allowed_file_globs }}
+      DRY_RUN: ${{ inputs.dry_run }}
+    steps:
+      - name: Set commit prefix env
+        id: prefix
+        env:
+          COMMIT_PREFIX: ${{ inputs.commit_prefix }}
+        run: |
+          set -euo pipefail
+          if [[ "$COMMIT_PREFIX" == *$'\n'* || "$COMMIT_PREFIX" == *$'\r'* ]]; then
+            echo "::error::commit_prefix must be a single-line value"
+            exit 1
+          fi
+          printf 'AUTOFIX_COMMIT_PREFIX=%s\n' "$COMMIT_PREFIX" >> "$GITHUB_ENV"
+      - name: Set sanitized PR head ref
+        run: |
+          set -euo pipefail
+          echo "PR_HEAD_REF=${PR_HEAD_REF}" >> "$GITHUB_ENV"
+
+      - name: Check GitHub App credentials
+        id: check_app
+        env:
+          APP_ID: ${{ secrets.WORKFLOWS_APP_ID }}
+        run: |
+          if [ -n "${APP_ID:-}" ]; then
+            echo "has_app_creds=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_app_creds=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Mint GitHub App token (preferred)
+        if: steps.check_app.outputs.has_app_creds == 'true'
+        id: app_token
+        continue-on-error: true
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ secrets.WORKFLOWS_APP_ID }}
+          private-key: ${{ secrets.WORKFLOWS_APP_PRIVATE_KEY }}
+
+      - name: Determine auth path
+        id: auth_path
+        env:
+          APP_TOKEN: ${{ steps.app_token.outputs.token || '' }}
+          SERVICE_BOT_PAT: ${{ secrets.service_bot_pat }}
+        run: |
+          set -euo pipefail
+          app_token="${APP_TOKEN:-}"
+          pat="${SERVICE_BOT_PAT:-}"
+          same_repo="${SAME_REPO:-false}"
+          dry_run="${DRY_RUN:-false}"
+          mode="fallback"
+          reason="missing-pat"
+          can_push="false"
+          token="${GITHUB_TOKEN:-${{ github.token }}}"
+
+          # Prefer App token > PAT > GITHUB_TOKEN
+          # Both app and pat modes can push for same-repo scenarios
+          if [ -n "$app_token" ]; then
+            token="$app_token"
+            mode="app"
+            reason="app-token-available"
+            if [ "$same_repo" = "true" ]; then
+              can_push="true"
+            fi
+          elif [ -n "$pat" ]; then
+            token="$pat"
+            reason="fork-context"
+            if [ "$same_repo" = "true" ]; then
+              mode="pat"
+              reason="pat-available"
+              can_push="true"
+            fi
+          elif [ "$same_repo" = "true" ]; then
+            reason="pat-unavailable-same-repo"
+          fi
+
+          if [ "$dry_run" = "true" ]; then
+            mode="fallback"
+            reason="dry-run"
+            can_push="false"
+          fi
+
+          echo "[autofix] Delivery path: ${mode} (${reason}), can_push=${can_push}"
+
+          {
+            echo "AUTOFIX_TOKEN=$token"
+            echo "AUTOFIX_AUTH_MODE=$mode"
+            echo "AUTOFIX_AUTH_REASON=$reason"
+            echo "AUTOFIX_CAN_PUSH=$can_push"
+          } >> "$GITHUB_ENV"
+          {
+            echo "mode=${mode}"
+            echo "reason=${reason}"
+            echo "can_push=${can_push}"
+          } >> "$GITHUB_OUTPUT"
+
+      # Dual checkout pattern: Workflows scripts as supplement to consumer repo
+      - name: Determine Workflows workflow ref
+        id: workflows_workflow_ref
+        shell: bash
+        env:
+          WORKFLOW_REF: ${{ github.workflow_ref }}
+        run: |
+          set -euo pipefail
+          workflow_repo="${WORKFLOW_REF%%/.github/workflows/*}"
+          ref="main"
+          # Both slugs name the Workflows source: this fork and the upstream it
+          # tracks. A pull request raised against either should test its own
+          # changes, so preserve the PR ref instead of falling back to main.
+          # Exact matches keep Workflows-Integration-Tests — which shares the
+          # "Workflows" prefix — on the consumer path.
+          case "$workflow_repo" in
+            iamkayleb/Workflows | stranske/Workflows)
+              ref="${WORKFLOW_REF##*@}"
+              ;;
+          esac
+          if [ -z "$ref" ] || [ "$ref" = "$WORKFLOW_REF" ]; then
+            ref="main"
+          fi
+          echo "ref=${ref}" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout resolver action
+        uses: actions/checkout@v7
+        with:
+          repository: iamkayleb/Workflows
+          ref: ${{ steps.workflows_workflow_ref.outputs.ref }}
+          sparse-checkout: |
+            .github/actions/resolve-default-branch
+            .github/scripts
+          sparse-checkout-cone-mode: false
+          path: workflows-resolver
+          fetch-depth: 1
+          token: ${{ secrets.service_bot_pat || github.token }}
+
+      - name: Resolve Workflows ref
+        id: workflows_ref
+        uses: ./workflows-resolver/.github/actions/resolve-default-branch
+        with:
+          fallback_ref: main
+          fail_on_error: 'false'
+          task: autofix-resolve-workflows-ref
+      - name: Checkout Workflows scripts (for autofix utilities)
+        uses: actions/checkout@v7
+        with:
+          repository: iamkayleb/Workflows
+          ref: ${{ steps.workflows_ref.outputs.ref }}
+          sparse-checkout: |
+            scripts
+            .github/actions/setup-api-client
+            .github/scripts
+          sparse-checkout-cone-mode: false
+          path: workflows-lib
+          fetch-depth: 1
+      - name: Setup API client
+        uses: ./workflows-lib/.github/actions/setup-api-client
+        with:
+          # named inputs, not the whole secrets context (see #3185)
+          github_token: ${{ github.token }}
+          service_bot_pat: ${{ secrets.service_bot_pat }}
+          workflows_app_id: ${{ secrets.WORKFLOWS_APP_ID }}
+          workflows_app_private_key: ${{ secrets.WORKFLOWS_APP_PRIVATE_KEY }}
+
+
+      - name: Set Workflows scripts path
+        run: |
+          echo "WORKFLOWS_SCRIPTS_PATH=${GITHUB_WORKSPACE}/workflows-lib" >> "$GITHUB_ENV"
+
+      - name: Checkout PR HEAD
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ env.PR_HEAD_REF || github.ref }}
+          fetch-depth: 0
+          token: ${{ env.AUTOFIX_TOKEN || github.token }}
+          persist-credentials: ${{ env.AUTOFIX_CAN_PUSH == 'true' }}
+      - name: Install GitHub API dependencies
+        env:
+          NPM_CONFIG_PACKAGE_LOCK: "false"
+          NPM_CONFIG_FUND: "false"
+          NPM_CONFIG_AUDIT: "false"
+        run: |
+          npm install --no-save --no-package-lock @octokit/rest @octokit/auth-app
+          rm -f node_modules/.package-lock.json
+      - name: Guard against loops (Issue #1347)
+        id: guard
+        shell: bash
+        run: |
+          set -euo pipefail
+          skip=false
+          head_ref="${PR_HEAD_REF:-}"
+          if [[ "$head_ref" == sync/workflows-* ]]; then
+            echo "[autofix] Skipping: generated sync PR is Maint 71-owned (${head_ref})"
+            skip=true
+          fi
+          caller="${CALLER_ACTOR}"
+          if [ "$skip" != "true" ] && \
+            { [ "$caller" = "github-actions" ] || [ "$caller" = "github-actions[bot]" ]; }; then
+            head_msg="$(git log -1 --pretty=%s 2>/dev/null || echo '')"
+            head_msg_lc=$(printf '%s' "$head_msg" | tr '[:upper:]' '[:lower:]')
+            prefix_lc=$(printf '%s' "$AUTOFIX_COMMIT_PREFIX" | tr '[:upper:]' '[:lower:]')
+            if [ -n "$prefix_lc" ]; then
+              msg_prefix=$(printf '%.*s' "${#prefix_lc}" "$head_msg_lc")
+              if [ "$msg_prefix" = "$prefix_lc" ]; then
+                echo "[autofix] Skipping: detected prior autofix commit (${head_msg})"
+                skip=true
+              fi
+            fi
+          fi
+          echo "skip=$skip" >> "$GITHUB_OUTPUT"
+          if [ "$skip" = "true" ]; then
+            exit 0
+          fi
+
+      - name: Record same-repo flag
+        if: steps.guard.outputs.skip != 'true'
+        id: same_repo
+        run: echo "same=${SAME_REPO}" >> "$GITHUB_OUTPUT"
+
+      - name: Guard remove legacy autofix history file
+        if: steps.guard.outputs.skip != 'true'
+        shell: bash
+        run: |
+          if [ -f ci/autofix/history.json ]; then
+            echo "[autofix-guard] Removing legacy tracked ci/autofix/history.json to prevent churn";
+            git rm -f ci/autofix/history.json || rm -f ci/autofix/history.json || true;
+          else
+            echo "[autofix-guard] No legacy history.json present";
+          fi
+
+      - name: Ensure autofix label present
+        if: steps.guard.outputs.skip != 'true' && steps.same_repo.outputs.same == 'true'
+        uses: actions/github-script@v9
+        env:
+          PR_NUMBER: ${{ inputs.pr_number }}
+          OPT_IN_LABEL: ${{ inputs.opt_in_label }}
+          CLEAN_LABEL: ${{ inputs.clean_label }}
+        with:
+          script: |
+            // # best-effort: a missing local history disables only this advisory
+            // regression notification; it never changes the autofix result.
+            const prNumber = Number(process.env.PR_NUMBER || '0');
+            if (!prNumber) {
+              core.info('No pull request number available; skipping label application.');
+              return;
+            }
+            const fs = require('fs');
+            const retryHelperPath = './.github/scripts/github-api-with-retry.js';
+            const retryHelpers = fs.existsSync(retryHelperPath)
+              ? require(retryHelperPath)
+              : {
+                  withRetry: (fn) => fn(),
+                  paginateWithRetry: (githubInstance, method, params) =>
+                    githubInstance.paginate(method, params),
+                };
+            const { withRetry } = retryHelpers;
+            const label = process.env.OPT_IN_LABEL;
+            const cleanLabel = process.env.CLEAN_LABEL;
+            // Don't add the clean mode label here - that should only be added by
+            // the gate workflow when it detects a cosmetic-only failure. Adding it
+            // unconditionally causes all autofix runs to be in clean mode.
+            if (label === cleanLabel) {
+              core.info(
+                "Skipping label application: opt_in_label matches clean_label (gate-only).",
+              );
+              return;
+            }
+            try {
+              await withRetry(() =>
+                github.rest.issues.addLabels({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number: prNumber,
+                  labels: [label],
+                }),
+              );
+            } catch (error) {
+              core.warning(`Failed to ensure autofix label: ${error.message}`);
+            }
+
+      - name: Detect clean mode
+        if: steps.guard.outputs.skip != 'true'
+        id: clean_mode
+        uses: actions/github-script@v9
+        env:
+          PR_LABELS_JSON: ${{ inputs.pr_labels_json }}
+        with:
+          script: |
+            const label = "${{ inputs.clean_label }}";
+            // Use pr_labels_json input (works for both workflow_run and
+            // pull_request_target triggers) with event payload fallback.
+            let labels = [];
+            const labelsJson = process.env.PR_LABELS_JSON || '';
+            if (labelsJson) {
+              try {
+                labels = JSON.parse(labelsJson);
+              } catch (e) {
+                core.warning(`Failed to parse PR_LABELS_JSON: ${e.message}`);
+              }
+            }
+            if (labels.length === 0) {
+              const pr = context.payload.pull_request;
+              if (pr && Array.isArray(pr.labels)) {
+                labels = pr.labels.map(l => l.name);
+              }
+            }
+            const hasLabel = labels.includes(label);
+            core.info(`Clean mode enabled: ${hasLabel}`);
+            core.setOutput('enabled', hasLabel ? 'true' : 'false');
+
+      - name: Install Ruff for safe sweep
+        if: steps.guard.outputs.skip != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          pin_file=".github/workflows/autofix-versions.env"
+          if [[ -f "${pin_file}" ]]; then
+            # shellcheck disable=SC1090
+            source "${pin_file}"
+            if [[ -n "${RUFF_VERSION:-}" ]]; then
+              echo "RUFF_VERSION=${RUFF_VERSION}" >> "${GITHUB_ENV}"
+              python3 -m pip install --upgrade --user "ruff==${RUFF_VERSION}"
+            else
+              echo "${pin_file} did not define RUFF_VERSION; installing default Ruff release" >&2
+              python3 -m pip install --upgrade --user ruff
+            fi
+            if [[ -n "${BLACK_VERSION:-}" ]]; then
+              echo "BLACK_VERSION=${BLACK_VERSION}" >> "${GITHUB_ENV}"
+              python3 -m pip install --upgrade --user "black==${BLACK_VERSION}"
+            else
+              echo "${pin_file} did not define BLACK_VERSION; installing default Black release" >&2
+              python3 -m pip install --upgrade --user black
+            fi
+          else
+            echo "Missing ${pin_file}; installing default Ruff and Black releases" >&2
+            python3 -m pip install --upgrade --user ruff black
+          fi
+          echo "${HOME}/.local/bin" >> "${GITHUB_PATH}"
+
+      - name: Ruff safe autofix sweep
+        if: steps.guard.outputs.skip != 'true' && steps.clean_mode.outputs.enabled != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          # === Dynamic Python Target Detection ===
+          # shellcheck disable=SC2016 # Single quotes intentional - literal regex pattern
+          STANDARD_EXCLUSIONS=$(
+            printf '%s' \
+              '(^|/)\.git($|/)|\.venv|venv|\.env|env|__pycache__|node_modules|' \
+              'build|dist|\.tox|\.pytest_cache|\.mypy_cache|\.ruff_cache|htmlcov|' \
+              '\.coverage|\.eggs|\.egg-info'
+          )
+          exclusion_pattern="$STANDARD_EXCLUSIONS"
+          if [[ -f ".autofix-exclude" ]]; then
+            echo "[autofix] Found .autofix-exclude, applying repo-specific exclusions"
+            while IFS= read -r line || [[ -n "$line" ]]; do
+              line=$(printf '%s' "$line" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+              if [[ -z "$line" ]] || [[ "$line" == \#* ]]; then continue; fi
+              # shellcheck disable=SC2016
+              escaped=$(printf '%s' "$line" | sed 's/[][.\\*^$()+?{|]/\\&/g')
+              exclusion_pattern="${exclusion_pattern}|${escaped}"
+              echo "[autofix] Excluding: $line"
+            done < ".autofix-exclude"
+          fi
+          mapfile -t all_dirs < <(
+            find . -name "*.py" -type f -printf '%h\n' 2>/dev/null |
+              sort -u |
+              grep -vE "$exclusion_pattern" || true
+          )
+          if [ ${#all_dirs[@]} -eq 0 ]; then
+            echo "[autofix] No Python directories detected; skipping safe sweep."
+            exit 0
+          fi
+          targets=()
+          for dir in "${all_dirs[@]}"; do
+            is_subdir=false
+            for existing in "${targets[@]}"; do
+              if [[ "$dir" == "$existing"/* ]]; then is_subdir=true; break; fi
+            done
+            if [[ "$is_subdir" == "false" ]]; then targets+=("$dir"); fi
+          done
+          printf '[autofix] Target directories: %s\n' "${targets[*]}"
+          ruff --version
+          black --version
+          echo "[autofix] Normalising imports with Ruff"
+          ruff check --select I --fix --exit-zero "${targets[@]}"
+          echo "[autofix] Applying Ruff lint fixes"
+          ruff check --fix --exit-zero "${targets[@]}"
+          echo "[autofix] Normalising whitespace with Black"
+          black --line-length 100 "${targets[@]}"
+
+      - name: Prettier safe autofix sweep
+        if: steps.guard.outputs.skip != 'true' && steps.clean_mode.outputs.enabled != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The Node CI lane *checks* formatting (reusable-11-ci-node.yml runs
+          # `format:check`, falling back to `prettier --check .`) but nothing
+          # ever *writes* it. Autofix normalises Python with Ruff and Black and
+          # had no JavaScript equivalent, so an agent that forgot to format left
+          # a red build that no later step could repair.
+          #
+          # That is not hypothetical: bukay PR #564 merged with CI red, which
+          # put two unformatted files in the trunk, and every branch cut
+          # afterwards started red for a reason unrelated to its own work.
+          # Finding B-10 -- a gate failing for a reason that says nothing about
+          # whether the change is correct.
+          #
+          # Uses the project's own Prettier so the version matches the one its
+          # check runs; a different version reformats files the check was happy
+          # with and the two fight each other forever.
+          if [ ! -f package.json ]; then
+            echo "[autofix] No package.json; skipping Prettier sweep."
+            exit 0
+          fi
+          # Declared in THIS project's manifest and installed in its own
+          # node_modules. `require.resolve` alone is not enough: it walks up the
+          # tree and finds a globally installed Prettier, so a project with no
+          # dependency on it would be reformatted by whatever version the runner
+          # happens to carry.
+          declared="$(node -p "const p=require('./package.json');\
+          Boolean((p.devDependencies||{}).prettier||(p.dependencies||{}).prettier)" 2>/dev/null || echo false)"
+          if [ "${declared}" != "true" ] || [ ! -d node_modules/prettier ]; then
+            echo "::notice title=Prettier sweep skipped::This project does not depend on \
+          Prettier, so formatting is left alone. Add it as a devDependency for the belt to \
+          normalise formatting the way it does Python."
+            exit 0
+          fi
+          version="$(node -p "require('prettier/package.json').version")"
+          echo "[autofix] Normalising formatting with the project's Prettier ${version}"
+          # Snapshot before writing, so the paths recorded below are the ones
+          # Prettier changed and not whatever a previous step already touched.
+          git diff --name-only > /tmp/autofix-before-prettier.txt 2>/dev/null || : > /tmp/autofix-before-prettier.txt
+          # --ignore-unknown so a stray file type cannot fail the sweep; the
+          # project's own .prettierignore still applies.
+          npx --no-install prettier --write --ignore-unknown . || {
+            echo "::warning title=Prettier sweep did not complete::Formatting was not \
+          normalised; the build may still fail on format:check for a reason unrelated to \
+          the change."
+            exit 0
+          }
+          # The downstream safe-sweep guard builds its allowed globs from the
+          # directories that contain *.py, which is correct for Ruff and wrong
+          # for Prettier: it would reject this step's own output and fail the
+          # job. Record what Prettier actually changed so the guard can permit
+          # exactly that and nothing wider.
+          git diff --name-only > /tmp/autofix-after-prettier.txt 2>/dev/null || : > /tmp/autofix-after-prettier.txt
+          comm -13 \
+            <(sort -u /tmp/autofix-before-prettier.txt) \
+            <(sort -u /tmp/autofix-after-prettier.txt) \
+            > .autofix-prettier-paths || : > .autofix-prettier-paths
+          if [ -s .autofix-prettier-paths ]; then
+            echo "[autofix] Prettier changed $(wc -l < .autofix-prettier-paths) file(s)"
+          fi
+
+      - name: Clean cosmetic sweep
+        if: steps.guard.outputs.skip != 'true' && steps.clean_mode.outputs.enabled == 'true'
+        id: clean_autofix
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -f node_modules/.package-lock.json ]; then
+            rm -f node_modules/.package-lock.json
+          fi
+          echo "[autofix-clean] Running clean cosmetic sweep"
+          # === Dynamic Python Target Detection ===
+          # shellcheck disable=SC2016 # Single quotes intentional - literal regex pattern
+          STANDARD_EXCLUSIONS=$(
+            printf '%s' \
+              '(^|/)\.git($|/)|\.venv|venv|\.env|env|__pycache__|node_modules|' \
+              'build|dist|\.tox|\.pytest_cache|\.mypy_cache|\.ruff_cache|htmlcov|' \
+              '\.coverage|\.eggs|\.egg-info'
+          )
+          exclusion_pattern="$STANDARD_EXCLUSIONS"
+          if [[ -f ".autofix-exclude" ]]; then
+            echo "[autofix-clean] Found .autofix-exclude, applying repo-specific exclusions"
+            while IFS= read -r line || [[ -n "$line" ]]; do
+              line=$(printf '%s' "$line" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+              if [[ -z "$line" ]] || [[ "$line" == \#* ]]; then continue; fi
+              # shellcheck disable=SC2016
+              escaped=$(printf '%s' "$line" | sed 's/[][.\\*^$()+?{|]/\\&/g')
+              exclusion_pattern="${exclusion_pattern}|${escaped}"
+              echo "[autofix-clean] Excluding: $line"
+            done < ".autofix-exclude"
+          fi
+          mapfile -t all_dirs < <(
+            find . -name "*.py" -type f -printf '%h\n' 2>/dev/null |
+              sort -u |
+              grep -vE "$exclusion_pattern" || true
+          )
+          if [ ${#all_dirs[@]} -eq 0 ]; then
+            echo "[autofix-clean] No Python directories detected; skipping"
+            {
+              echo "changed=false"
+              echo "remaining_issues=0"
+              echo "new_issues=0"
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Build targets array from all_dirs (dedupe subdirectories)
+          targets=()
+          for dir in "${all_dirs[@]}"; do
+            is_subdir=false
+            for existing in "${targets[@]}"; do
+              if [[ "$dir" == "$existing"/* ]]; then is_subdir=true; break; fi
+            done
+            if [[ "$is_subdir" == "false" ]]; then targets+=("$dir"); fi
+          done
+          printf '[autofix-clean] Target directories: %s\n' "${targets[*]}"
+          ruff check "${targets[@]}" --select I --fix --exit-zero
+          ruff check "${targets[@]}" --fix --exit-zero
+          black --line-length 100 "${targets[@]}" || true
+          changed_paths=()
+          while IFS= read -r -d '' path; do
+            case "$path" in
+              workflows-lib|workflows-lib/*|node_modules|node_modules/*|*/node_modules|*/node_modules/*)
+                continue ;;
+            esac
+            changed_paths+=("$path")
+          done < <(git diff HEAD --name-only -z --diff-filter=ACDMRTUXB)
+          if [ ${#changed_paths[@]} -eq 0 ]; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+          echo "remaining_issues=0" >> "$GITHUB_OUTPUT"
+          echo "new_issues=0" >> "$GITHUB_OUTPUT"
+          allowed_changes=()
+          other_changes=()
+          # targets already initialized above
+          for path in "${changed_paths[@]}"; do
+            if [[ -z "$path" ]]; then continue; fi
+            is_allowed=false
+            for target in "${targets[@]}"; do
+              clean_target="${target#./}"
+              # When target is "." (root), all paths are within it
+              if [[ -z "$clean_target" ]] || [[ "$clean_target" == "." ]]; then
+                is_allowed=true; break
+              fi
+              if [[ "$path" == "$clean_target"/* ]] || [[ "$path" == "$clean_target" ]]; then
+                is_allowed=true; break
+              fi
+            done
+            if [[ "$is_allowed" == "true" ]]; then
+              allowed_changes+=("$path")
+            else
+              other_changes+=("$path")
+            fi
+          done
+          if [ ${#other_changes[@]} -gt 0 ]; then
+            {
+              echo "[autofix-clean] ERROR: clean mode produced changes outside Python targets:" >&2
+              printf '  - %s\n' "${other_changes[@]}" >&2
+            }
+            exit 1
+          fi
+          if [ ${#allowed_changes[@]} -gt 0 ]; then
+            sorted_changes=$(printf '%s\n' "${allowed_changes[@]}" | sort -u)
+            {
+              echo "file_list<<AUTOFIX_DELIMITER_$$"
+              printf '%s\n' "$sorted_changes"
+              echo "AUTOFIX_DELIMITER_$$"
+            } >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Summarise safe sweep results
+        if: >-
+          ${{
+            steps.guard.outputs.skip != 'true' &&
+            steps.clean_mode.outputs.enabled != 'true'
+          }}
+        id: autofix
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -f node_modules/.package-lock.json ]; then
+            rm -f node_modules/.package-lock.json
+          fi
+          : "${ALLOWED_FILE_GLOBS:=}"
+          changed_paths=()
+          while IFS= read -r -d '' path; do
+            case "$path" in
+              workflows-lib|workflows-lib/*|node_modules|node_modules/*|*/node_modules|*/node_modules/*)
+                continue ;;
+            esac
+            changed_paths+=("$path")
+          done < <(git diff HEAD --name-only -z --diff-filter=ACDMRTUXB)
+          changed_flag=false
+          file_list_payload=""
+          if [ ${#changed_paths[@]} -gt 0 ]; then
+            changed_flag=true
+            allowed_patterns=()
+            while IFS= read -r raw; do
+              trimmed=$(printf '%s' "$raw" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+              if [ -n "$trimmed" ]; then
+                allowed_patterns+=("$trimmed")
+              fi
+            done <<<"${ALLOWED_FILE_GLOBS}"
+            if [ ${#allowed_patterns[@]} -eq 0 ]; then
+              # Dynamic: Build allowed patterns from detected Python directories
+              # shellcheck disable=SC2016 # Single quotes intentional - literal regex pattern
+              STANDARD_EXCLUSIONS=$(
+                printf '%s' \
+                  '(^|/)\.git($|/)|\.venv|venv|\.env|env|__pycache__|node_modules|' \
+                  'build|dist|\.tox|\.pytest_cache|\.mypy_cache|\.ruff_cache|htmlcov|' \
+                  '\.coverage|\.eggs|\.egg-info'
+              )
+              exclusion_pattern="$STANDARD_EXCLUSIONS"
+              if [[ -f ".autofix-exclude" ]]; then
+                while IFS= read -r line || [[ -n "$line" ]]; do
+                  line=$(printf '%s' "$line" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+                  if [[ -z "$line" ]] || [[ "$line" == \#* ]]; then continue; fi
+                  # shellcheck disable=SC2016
+                  escaped=$(printf '%s' "$line" | sed 's/[][.\\*^$()+?{|]/\\&/g')
+                  exclusion_pattern="${exclusion_pattern}|${escaped}"
+                done < ".autofix-exclude"
+              fi
+              mapfile -t py_dirs < <(
+                find . -name "*.py" -type f -printf '%h\n' 2>/dev/null |
+                  sort -u |
+                  grep -vE "$exclusion_pattern" || true
+              )
+              # Filter out subdirectories when a parent directory is already present
+              filtered_py_dirs=()
+              for dir in "${py_dirs[@]}"; do
+                is_subdir=false
+                if [ ${#filtered_py_dirs[@]} -gt 0 ]; then
+                  for parent in "${filtered_py_dirs[@]}"; do
+                    if [[ "$dir" == "$parent"/* ]]; then is_subdir=true; break; fi
+                  done
+                fi
+                if [ "$is_subdir" = false ]; then filtered_py_dirs+=("$dir"); fi
+              done
+              for dir in "${filtered_py_dirs[@]}"; do
+                clean_dir="${dir#./}"
+                # Handle root directory: "." or empty becomes "**" to match all files
+                if [[ -z "$clean_dir" || "$clean_dir" == "." ]]; then
+                  allowed_patterns+=("**")
+                else
+                  allowed_patterns+=("${clean_dir}/**")
+                fi
+              done
+              if [ ${#allowed_patterns[@]} -eq 0 ]; then allowed_patterns=("**/*.py"); fi
+            fi
+            shopt -s nullglob globstar extglob
+            # Files the Prettier sweep changed are allowed by name, not by
+            # glob. The glob set is derived from the directories that hold
+            # *.py -- right for Ruff, and it would reject Prettier's own output
+            # and fail this job. Listing the exact paths keeps the guard's
+            # purpose intact: nothing is permitted that a sweep did not write.
+            prettier_paths=()
+            if [ -f .autofix-prettier-paths ]; then
+              while IFS= read -r line || [[ -n "$line" ]]; do
+                [[ -n "$line" ]] && prettier_paths+=("$line")
+              done < .autofix-prettier-paths
+            fi
+            disallowed=()
+            for path in "${changed_paths[@]}"; do
+              if [[ -z "$path" ]]; then
+                continue
+              fi
+              if [[ "$path" == ".autofix-prettier-paths" ]]; then
+                continue
+              fi
+              allowed=false
+              for formatted in "${prettier_paths[@]}"; do
+                if [[ "$path" == "$formatted" ]]; then
+                  allowed=true
+                  break
+                fi
+              done
+              if [ "$allowed" = true ]; then
+                continue
+              fi
+              for pattern in "${allowed_patterns[@]}"; do
+                # shellcheck disable=SC2254  # Intentionally unquoted for glob matching
+                case "$path" in
+                  $pattern)
+                    allowed=true
+                    break
+                    ;;
+                esac
+              done
+              if [ "$allowed" = false ]; then
+                disallowed+=("$path")
+              fi
+            done
+            if [ ${#disallowed[@]} -gt 0 ]; then
+              {
+                echo "[autofix] ERROR: safe sweep produced changes outside allowed globs:" >&2
+                printf '  - %s\n' "${disallowed[@]}" >&2
+              }
+              exit 1
+            fi
+            filtered_paths=()
+            for path in "${changed_paths[@]}"; do
+              if [[ "$path" == node_modules/* ]] || [[ "$path" == */node_modules/* ]]; then
+                continue
+              fi
+              filtered_paths+=("$path")
+            done
+            if [ ${#filtered_paths[@]} -gt 0 ]; then
+              file_list_payload=$(printf '%s\n' "${filtered_paths[@]}" | sort -u)
+            fi
+          fi
+
+          AUTOFIX_TIMESTAMP=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          export AUTOFIX_TIMESTAMP
+          if [ "$changed_flag" = true ]; then
+            export AUTOFIX_CHANGED=true
+            if [ -n "$file_list_payload" ]; then
+              export AUTOFIX_FILE_LIST="$file_list_payload"
+            else
+              unset AUTOFIX_FILE_LIST || true
+            fi
+          else
+            export AUTOFIX_CHANGED=false
+            unset AUTOFIX_FILE_LIST || true
+          fi
+
+          python - <<'PY' > autofix_report_enriched.json
+          import json
+          import os
+          import sys
+
+          changed = os.environ.get("AUTOFIX_CHANGED", "false").lower() == "true"
+          timestamp = os.environ.get("AUTOFIX_TIMESTAMP")
+          files = [
+              line.strip()
+              for line in os.environ.get("AUTOFIX_FILE_LIST", "").splitlines()
+              if line.strip()
+          ]
+          payload = {
+              "changed": changed,
+              "classification": {"total": 0, "new": 0, "allowed": 0},
+          }
+          if timestamp:
+              payload["timestamp"] = timestamp
+          if files:
+              payload["files"] = files
+          json.dump(payload, sys.stdout)
+          PY
+
+          if [ "$changed_flag" = false ]; then
+            {
+              echo 'changed=false'
+              echo 'remaining_issues=0'
+              echo 'new_issues=0'
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          {
+            echo 'changed=true'
+            echo 'remaining_issues=0'
+            echo 'new_issues=0'
+          } >> "$GITHUB_OUTPUT"
+          if [ -n "$file_list_payload" ]; then
+            {
+              echo "file_list<<AUTOFIX_DELIMITER_$$"
+              printf '%s\n' "$file_list_payload"
+              echo "AUTOFIX_DELIMITER_$$"
+            } >> "$GITHUB_OUTPUT"
+          fi
+
+
+      - name: Consolidate fix mode outputs
+        if: steps.guard.outputs.skip != 'true'
+        id: fix_results
+        env:
+          MODE_ENABLED: ${{ steps.clean_mode.outputs.enabled }}
+          CLEAN_CHANGED: ${{ steps.clean_autofix.outputs.changed }}
+          CLEAN_REMAINING: ${{ steps.clean_autofix.outputs.remaining_issues }}
+          CLEAN_NEW: ${{ steps.clean_autofix.outputs.new_issues }}
+          CLEAN_FILE_LIST: ${{ steps.clean_autofix.outputs.file_list }}
+          AUTO_CHANGED: ${{ steps.autofix.outputs.changed }}
+          AUTO_REMAINING: ${{ steps.autofix.outputs.remaining_issues }}
+          AUTO_NEW: ${{ steps.autofix.outputs.new_issues }}
+          AUTO_FILE_LIST: ${{ steps.autofix.outputs.file_list }}
+        run: |
+          set -euo pipefail
+          mode="standard"
+          changed="${AUTO_CHANGED:-false}"
+          remaining="${AUTO_REMAINING:-0}"
+          new="${AUTO_NEW:-0}"
+          file_list=""
+          if [ "${MODE_ENABLED}" = "true" ]; then
+            mode="clean"
+            changed="${CLEAN_CHANGED:-false}"
+            remaining="${CLEAN_REMAINING:-0}"
+            new="${CLEAN_NEW:-0}"
+            file_list="${CLEAN_FILE_LIST:-}"
+          else
+            file_list="${AUTO_FILE_LIST:-}"
+          fi
+          # Commit/patch decisions must reflect eligible staged changes, not
+          # dependency-install churn that is excluded from autofix delivery.
+          if [ "$changed" = "true" ]; then
+            git add -A
+            vendor_paths=()
+            while IFS= read -r -d '' path; do
+              case "$path" in
+                workflows-lib|workflows-lib/*|node_modules|node_modules/*|*/node_modules|*/node_modules/*)
+                  vendor_paths+=("$path") ;;
+              esac
+            done < <(git diff --cached --name-only -z)
+            if [ ${#vendor_paths[@]} -gt 0 ]; then
+              git --literal-pathspecs reset HEAD -- "${vendor_paths[@]}"
+            fi
+            file_list=$(git diff --cached --name-only)
+            if git diff --cached --quiet; then
+              echo "[autofix] No eligible changes remain after excluding vendored dependencies."
+              changed="false"
+              file_list=""
+            fi
+          fi
+          # Keep history and the emitted JSON artifact aligned with delivery.
+          AUTOFIX_CHANGED="$changed" AUTOFIX_FILE_LIST="$file_list" python - <<'PYREPORT'
+          import json
+          import os
+          from pathlib import Path
+
+          path = Path("autofix_report_enriched.json")
+          if path.exists():
+              payload = json.loads(path.read_text())
+              files = os.environ["AUTOFIX_FILE_LIST"].splitlines()
+              payload["changed"] = os.environ["AUTOFIX_CHANGED"] == "true"
+              payload["files"] = files
+              if "file_list" in payload:
+                  payload["file_list"] = files
+              path.write_text(json.dumps(payload) + "\n")
+          PYREPORT
+          {
+            echo "mode=${mode}"
+            echo "changed=${changed}"
+            echo "remaining_issues=${remaining}"
+            echo "new_issues=${new}"
+          } >> "$GITHUB_OUTPUT"
+          if [ -n "$file_list" ]; then
+            {
+              echo "file_list<<AUTOFIX_DELIMITER_$$"
+              printf '%s\n' "$file_list"
+              echo "AUTOFIX_DELIMITER_$$"
+            } >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Commit changes (push path)
+        if: >-
+          ${{
+            steps.guard.outputs.skip != 'true' &&
+            steps.fix_results.outputs.changed == 'true' &&
+            env.AUTOFIX_CAN_PUSH == 'true' &&
+            inputs.dry_run != true
+          }}
+        shell: bash
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git commit -m "${AUTOFIX_COMMIT_PREFIX} formatting/lint"
+          echo "AUTOFIX_COMMIT_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+
+      - name: Push changes (same-repo with rebase+retry)
+        if: >-
+          ${{
+            steps.guard.outputs.skip != 'true' &&
+            steps.fix_results.outputs.changed == 'true' &&
+            env.AUTOFIX_CAN_PUSH == 'true' &&
+            inputs.dry_run != true
+          }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          branch="${PR_HEAD_REF}"
+          for attempt in 1 2 3; do
+            echo "[autofix] Push attempt $attempt"
+            if git push origin HEAD:"$branch"; then
+              echo "[autofix] Push succeeded"
+              exit 0
+            fi
+            echo "[autofix] Push failed - attempting rebase (attempt $attempt)"
+            git fetch origin "$branch" --prune
+            if git rebase --autostash --strategy-option theirs origin/"$branch"; then
+              echo "[autofix] Rebase completed"
+            else
+              echo "[autofix] Rebase conflict; aborting rebase"; git rebase --abort || true
+            fi
+          done
+          echo "[autofix] Failed to push after 3 attempts" >&2
+          exit 1
+
+      - name: Prepare commit summary (same-repo)
+        if: >-
+          ${{
+            steps.guard.outputs.skip != 'true' &&
+            steps.fix_results.outputs.changed == 'true' &&
+            steps.same_repo.outputs.same == 'true' &&
+            inputs.dry_run != true
+          }}
+        env:
+          SERVER_URL: ${{ github.server_url }}
+          REPOSITORY: ${{ github.repository }}
+          COMMIT_SHA: ${{ env.AUTOFIX_COMMIT_SHA }}
+          REMAINING: ${{ steps.fix_results.outputs.remaining_issues }}
+          MODE: ${{ steps.fix_results.outputs.mode }}
+          CLEAN_LABEL: ${{ inputs.clean_label }}
+          APPLIED_LABEL: ${{ env.APPLIED_LABEL }}
+        shell: bash
+        run: |
+          if [ -n "$COMMIT_SHA" ]; then
+            url="$SERVER_URL/$REPOSITORY/commit/$COMMIT_SHA"
+            short_sha=$(printf '%.12s' "$COMMIT_SHA")
+            applied_label="${APPLIED_LABEL:-autofix:applied}"
+            labels="\`${applied_label}\`"
+            if [ "$MODE" = "clean" ]; then
+              labels="$labels, \`autofix:clean-only\`"
+              if [ -n "${CLEAN_LABEL}" ]; then
+                labels="$labels, \`${CLEAN_LABEL}\`"
+              fi
+            fi
+            if [ "${REMAINING:-0}" -gt 0 ]; then
+              labels="$labels, \`autofix:debt\`"
+            fi
+            {
+              echo "AUTOFIX_RESULT_BLOCK<<AUTOFIX_BLOCK_DELIMITER_$$"
+              if [ "$MODE" = "clean" ]; then
+                echo "Clean-mode cosmetic autofix commit: [${short_sha}]($url)"
+              else
+                echo "Autofix commit: [${short_sha}]($url)"
+              fi
+              echo "Labels: $labels"
+              echo "AUTOFIX_BLOCK_DELIMITER_$$"
+            } >> "$GITHUB_ENV"
+          fi
+
+      - name: Create patch artifact (fallback)
+        if: >-
+          ${{
+            steps.guard.outputs.skip != 'true' &&
+            steps.fix_results.outputs.changed == 'true' &&
+            env.AUTOFIX_CAN_PUSH != 'true'
+          }}
+        shell: bash
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git commit -m "${AUTOFIX_COMMIT_PREFIX} formatting/lint (patch)"
+          git format-patch -1 --stdout > autofix.patch
+
+      - name: Upload patch artifact
+        id: upload_patch
+        if: >-
+          ${{
+            steps.guard.outputs.skip != 'true' &&
+            steps.fix_results.outputs.changed == 'true' &&
+            env.AUTOFIX_CAN_PUSH != 'true'
+          }}
+        uses: actions/upload-artifact@v7
+        with:
+          retention-days: 30
+          name: autofix-patch-pr-${{ inputs.pr_number }}
+          path: autofix.patch
+
+      - name: Label PR (autofix patch available)
+        if: >-
+          ${{
+            steps.guard.outputs.skip != 'true' &&
+            steps.fix_results.outputs.changed == 'true' &&
+            env.AUTOFIX_CAN_PUSH != 'true'
+          }}
+        uses: actions/github-script@v9
+        env:
+          PR_NUMBER: ${{ inputs.pr_number }}
+          OPT_IN_LABEL: ${{ inputs.opt_in_label }}
+          PATCH_LABEL: ${{ inputs.patch_label }}
+        with:
+          script: |
+            // # best-effort: this ancillary API failure is logged; reconciliation or the primary workflow result remains authoritative.
+            const prNumber = Number(process.env.PR_NUMBER || '0');
+            if (!prNumber) {
+              core.info('No pull request number available; skipping patch label.');
+              return;
+            }
+            const fs = require('fs');
+            const retryHelperPath = './.github/scripts/github-api-with-retry.js';
+            const retryHelpers = fs.existsSync(retryHelperPath)
+              ? require(retryHelperPath)
+              : {
+                  withRetry: (fn) => fn(),
+                  paginateWithRetry: (githubInstance, method, params) =>
+                    githubInstance.paginate(method, params),
+                };
+            const { withRetry } = retryHelpers;
+            const baseLabel = process.env.OPT_IN_LABEL;
+            const patchLabel = process.env.PATCH_LABEL || 'autofix:patch';
+            const labels = [baseLabel, patchLabel];
+            try {
+              await withRetry(() =>
+                github.rest.issues.addLabels({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number: prNumber,
+                  labels,
+                }),
+              );
+            } catch (error) {
+              core.warning(`Failed to add autofix patch label: ${error.message}`);
+            }
+
+
+      - name: Prepare patch summary (fallback)
+        if: >-
+          ${{
+            steps.guard.outputs.skip != 'true' &&
+            steps.fix_results.outputs.changed == 'true' &&
+            env.AUTOFIX_CAN_PUSH != 'true'
+          }}
+        env:
+          SERVER_URL: ${{ github.server_url }}
+          REPOSITORY: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          PR_NUMBER: ${{ inputs.pr_number }}
+          HEAD_REF: ${{ inputs.pr_head_ref }}
+          REMAINING: ${{ steps.fix_results.outputs.remaining_issues }}
+          MODE: ${{ steps.fix_results.outputs.mode }}
+          CLEAN_LABEL: ${{ inputs.clean_label }}
+          PATCH_LABEL: ${{ inputs.patch_label }}
+        shell: bash
+        run: |
+          url="$SERVER_URL/$REPOSITORY/actions/runs/$RUN_ID#artifacts"
+          name="autofix-patch-pr-$PR_NUMBER"
+          patch_label="${PATCH_LABEL:-autofix:patch}"
+          labels="\`${patch_label}\`"
+          if [ "$MODE" = "clean" ]; then
+            labels="$labels, \`autofix:clean-only\`"
+            if [ -n "${CLEAN_LABEL}" ]; then
+              labels="$labels, \`${CLEAN_LABEL}\`"
+            fi
+          fi
+          if [ "${REMAINING:-0}" -gt 0 ]; then
+            labels="$labels, \`autofix:debt\`"
+          fi
+          {
+            echo "AUTOFIX_RESULT_BLOCK<<AUTOFIX_BLOCK_DELIMITER_$$"
+            if [ "$MODE" = "clean" ]; then
+              echo "Clean-mode cosmetic patch: [${name}](${url})"
+            else
+              echo "Patch ready: [${name}](${url})"
+            fi
+            echo "Labels: $labels"
+            echo ""
+            echo "Apply locally:"
+            echo "1. Download the artifact from the Actions run."
+            echo "2. In your repository root, run:"
+            echo "   git am < autofix.patch"
+            echo "3. Push to your PR branch:"
+            echo "   git push origin HEAD:${HEAD_REF}"
+            echo "AUTOFIX_BLOCK_DELIMITER_$$"
+          } >> "$GITHUB_ENV"
+
+      - name: Prepare no-change summary
+        if: steps.guard.outputs.skip != 'true' && steps.fix_results.outputs.changed != 'true'
+        env:
+          REMAINING: ${{ steps.fix_results.outputs.remaining_issues }}
+          MODE: ${{ steps.fix_results.outputs.mode }}
+          CLEAN_LABEL: ${{ inputs.clean_label }}
+        run: |
+          if [ "$MODE" = "clean" ]; then
+            labels="\`autofix:clean-only\`"
+            if [ -n "${CLEAN_LABEL}" ]; then
+              labels="$labels, \`${CLEAN_LABEL}\`"
+            fi
+          else
+            labels="(none)"
+          fi
+          if [ "${REMAINING:-0}" -gt 0 ]; then
+            labels="$labels, \`autofix:debt\`"
+          fi
+          {
+            echo "AUTOFIX_RESULT_BLOCK<<AUTOFIX_BLOCK_DELIMITER_$$"
+            if [ "$MODE" = "clean" ]; then
+              echo "Clean-mode cosmetic sweep found no changes."
+            else
+              echo "No changes required."
+            fi
+            echo "Labels: $labels"
+            echo "AUTOFIX_BLOCK_DELIMITER_$$"
+          } >> "$GITHUB_ENV"
+
+      - name: Manage autofix outcome labels
+        if: steps.guard.outputs.skip != 'true'
+        uses: actions/github-script@v9
+        env:
+          AUTO_CHANGED: ${{ steps.fix_results.outputs.changed }}
+          SAME_REPO: ${{ steps.same_repo.outputs.same }}
+          AUTH_MODE: ${{ env.AUTOFIX_AUTH_MODE }}
+          REMAINING_ISSUES: ${{ steps.fix_results.outputs.remaining_issues }}
+          MODE: ${{ steps.fix_results.outputs.mode }}
+          CLEAN_INPUT_LABEL: ${{ inputs.clean_label }}
+          PR_NUMBER: ${{ inputs.pr_number }}
+          APPLIED_LABEL: ${{ inputs.applied_label }}
+          PATCH_LABEL: ${{ inputs.patch_label }}
+        with:
+          script: |
+            // # best-effort: this ancillary API failure is logged; reconciliation or the primary workflow result remains authoritative.
+            const prNumber = Number(process.env.PR_NUMBER || '0');
+            if (!prNumber) {
+              core.info('No pull request number available; skipping outcome labels.');
+              return;
+            }
+            const fs = require('fs');
+            const retryHelperPath = './.github/scripts/github-api-with-retry.js';
+            const retryHelpers = fs.existsSync(retryHelperPath)
+              ? require(retryHelperPath)
+              : {
+                  withRetry: (fn) => fn(),
+                  paginateWithRetry: (githubInstance, method, params) =>
+                    githubInstance.paginate(method, params),
+                };
+            const { withRetry } = retryHelpers;
+            const changed = (process.env.AUTO_CHANGED || '').toLowerCase() === 'true';
+            const sameRepo = (process.env.SAME_REPO || '').toLowerCase() === 'true';
+            const authMode = (process.env.AUTH_MODE || '').toLowerCase();
+            const remaining = Number.parseInt(process.env.REMAINING_ISSUES || '0', 10) || 0;
+            const appliedLabel = (process.env.APPLIED_LABEL || 'autofix:applied')
+              .trim() ||
+              'autofix:applied';
+            const debtLabel = 'autofix:debt';
+            const patchLabel = (process.env.PATCH_LABEL || 'autofix:patch')
+              .trim() ||
+              'autofix:patch';
+            const cleanOnlyLabel = 'autofix:clean-only';
+            const cleanLabel = 'autofix:clean';
+            const cleanInputLabel = (process.env.CLEAN_INPUT_LABEL || '').trim();
+
+            async function addLabel(label) {
+              try {
+                await withRetry(() => github.rest.issues.addLabels({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number: prNumber,
+                  labels: [label],
+                }));
+              } catch (error) {
+                if (error.status === 404 && label === cleanOnlyLabel) {
+                  core.info(`Label ${label} missing; attempting to create it.`);
+                  try {
+                    await withRetry(() => github.rest.issues.createLabel({
+                      owner: context.repo.owner,
+                      repo: context.repo.repo,
+                      name: label,
+                      color: 'D4C5F9',
+                      description: 'Autofix clean cosmetic sweep',
+                    }));
+                    await withRetry(() => github.rest.issues.addLabels({
+                      owner: context.repo.owner,
+                      repo: context.repo.repo,
+                      issue_number: prNumber,
+                      labels: [label],
+                    }));
+                    return;
+                  } catch (creationError) {
+                    core.warning(`Failed to create ${label}: ${creationError.message}`);
+                  }
+                }
+                core.warning(`Failed to add ${label}: ${error.message}`);
+              }
+            }
+
+            async function removeLabel(label) {
+              try {
+                await withRetry(() => github.rest.issues.removeLabel({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number: prNumber,
+                  name: label,
+                }));
+              } catch (error) {
+                if (error.status !== 404) {
+                  core.warning(`Failed to remove ${label}: ${error.message}`);
+                }
+              }
+            }
+
+            const desired = new Set();
+            if (remaining > 0) {
+              desired.add(debtLabel);
+            }
+            if (changed && sameRepo && authMode === 'pat') {
+              desired.add(appliedLabel);
+            }
+            if (changed && (!sameRepo || authMode !== 'pat')) {
+              desired.add(patchLabel);
+            }
+            // NOTE: We intentionally do NOT add cleanLabel when !changed
+            // The autofix:clean label is used as a trigger, not an outcome
+            // Adding it here caused a race condition with bootstrap PRs (see issue #217)
+            if ((process.env.MODE || '').toLowerCase() === 'clean') {
+              desired.add(cleanOnlyLabel);
+              if (cleanInputLabel) {
+                desired.add(cleanInputLabel);
+              }
+            }
+
+            for (const label of desired) {
+              await addLabel(label);
+            }
+
+            const managed = [
+              appliedLabel,
+              debtLabel,
+              patchLabel,
+              cleanOnlyLabel,
+              cleanLabel,
+            ];
+            for (const label of managed) {
+              if (!desired.has(label)) {
+                await removeLabel(label);
+              }
+            }
+
+            if (cleanInputLabel && !desired.has(cleanInputLabel)) {
+              core.info(`Leaving clean trigger label ${cleanInputLabel} untouched.`);
+            }
+
+      - name: Restore prior autofix history artifact (same-repo)
+        if: >-
+          ${{
+            steps.guard.outputs.skip != 'true' &&
+            steps.same_repo.outputs.same == 'true' &&
+            steps.fix_results.outputs.changed == 'true'
+          }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
+          TARGET_REPO: ${{ github.repository }}
+          TARGET_RUN_ID: ${{ github.run_id }}
+          TARGET_PR: ${{ inputs.pr_number }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # shellcheck disable=SC1009,SC1073,SC1039,SC1072
+          mkdir -p ci/autofix
+          rm -f ci/autofix/history.json
+          artifact_name="autofix-history-pr-${TARGET_PR}"
+          echo "[history] Attempting to restore ${artifact_name} from previous runs"
+          set +e
+          # shellcheck disable=SC1009,SC1073,SC1039,SC1072
+          # Single-page fetch with name filter and retry/token-rotation.
+          # Uses withRetry (not paginateWithRetry) to avoid iterating
+          # through 60k+ repo artifacts — the name filter returns only
+          # matching artifacts so one page is sufficient.
+          response=$(node - <<'NODE'
+          const { Octokit } = require('@octokit/rest');
+          const { createTokenAwareRetry } = require('./.github/scripts/github-api-with-retry.js');
+          const core = { info: () => {}, warning: console.warn, debug: () => {} };
+          const [owner, repo] = process.env.TARGET_REPO.split('/');
+          const artifactName =
+            process.env.artifact_name ||
+            `autofix-history-pr-${process.env.TARGET_PR}`;
+          (async () => {
+            const github = new Octokit({ auth: process.env.GH_TOKEN || process.env.GITHUB_TOKEN });
+            const { withRetry } = await createTokenAwareRetry({
+              github,
+              core,
+              env: process.env,
+              task: 'reusable-18-autofix-history',
+              capabilities: ['actions:read'],
+            });
+            const { data } = await withRetry((client) =>
+              client.rest.actions.listArtifactsForRepo({
+                owner,
+                repo,
+                name: artifactName,
+                per_page: 100,
+              }),
+            );
+            process.stdout.write(JSON.stringify({ artifacts: data.artifacts || [] }));
+          })().catch((error) => {
+            console.error(error);
+            process.exit(1);
+          });
+          NODE
+          )
+          status=$?
+          set -e
+          if [ $status -ne 0 ] || [ -z "$response" ]; then
+            echo "[history] No prior artifact found"
+            exit 0
+          fi
+          # shellcheck disable=SC2016 # jq variables ($name, $run) are literal in the filter
+          jq_filter=$(
+            printf '%s\n' \
+              '.artifacts[]?' \
+              '| select(.name==$name and .expired==false and (.workflow_run.id|tostring)!=$run)' \
+              '| [.id, .created_at]' \
+              '| @tsv'
+          )
+          artifact_lines=$(printf '%s' "$response" |
+            jq -r --arg name "$artifact_name" --arg run "${TARGET_RUN_ID}" "$jq_filter")
+          if [ -z "$artifact_lines" ]; then
+            echo "[history] No prior artifact found"
+            exit 0
+          fi
+          latest=$(printf '%s\n' "$artifact_lines" | sort -k2 | tail -n1)
+          artifact_id=${latest%%$'\t'*}
+          tmpdir=$(mktemp -d)
+          echo "[history] Downloading artifact id ${artifact_id}"
+          # shellcheck disable=SC1009,SC1073,SC1039,SC1072
+          TARGET_REPO="${TARGET_REPO}" \
+          ARTIFACT_ID="${artifact_id}" \
+          TARGET_ZIP="$tmpdir/artifact.zip" \
+          node - <<'NODE'
+          const fs = require('fs');
+          const { Octokit } = require('@octokit/rest');
+          const { createTokenAwareRetry } = require('./.github/scripts/github-api-with-retry.js');
+          const core = { info: () => {}, warning: console.warn, debug: () => {} };
+          const [owner, repo] = process.env.TARGET_REPO.split('/');
+          const artifactId = Number(process.env.ARTIFACT_ID);
+          const targetZip = process.env.TARGET_ZIP;
+          (async () => {
+            const github = new Octokit({ auth: process.env.GH_TOKEN || process.env.GITHUB_TOKEN });
+            const { withRetry } = await createTokenAwareRetry({
+              github,
+              core,
+              env: process.env,
+              task: 'reusable-18-autofix-history-download',
+              capabilities: ['actions:read'],
+            });
+            const response = await withRetry((client) =>
+              client.rest.actions.downloadArtifact({
+                owner,
+                repo,
+                artifact_id: artifactId,
+                archive_format: 'zip',
+              }),
+            );
+            const data = response.data;
+            const buffer = Buffer.isBuffer(data)
+              ? data
+              : Buffer.from(data instanceof ArrayBuffer ? new Uint8Array(data) : data);
+            fs.writeFileSync(targetZip, buffer);
+          })().catch((error) => {
+            console.error(error);
+            process.exit(1);
+          });
+          NODE
+          download_status=$?
+          if [ $download_status -ne 0 ]; then
+            echo "[history] Failed to download artifact ${artifact_id}"
+            exit 0
+          fi
+          target_tmp="$tmpdir/history.json"
+          if unzip -p "$tmpdir/artifact.zip" \
+            ci/autofix/history.json > "$target_tmp" 2>/dev/null
+          then
+            mv "$target_tmp" ci/autofix/history.json
+            echo "[history] Restored previous history.json"
+          else
+            echo "[history] Artifact ${artifact_id} missing ci/autofix/history.json"
+            rm -f ci/autofix/history.json
+          fi
+          rm -rf "$tmpdir"
+
+      - name: Update residual history (same-repo)
+        if: >-
+          ${{
+            steps.guard.outputs.skip != 'true' &&
+            steps.same_repo.outputs.same == 'true' &&
+            steps.fix_results.outputs.changed == 'true'
+          }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ ! -f autofix_report_enriched.json ]; then
+            echo "[history] missing enriched report"
+            exit 0
+          fi
+          if ! python scripts/update_residual_history.py; then
+            echo "[history] update failed"
+          fi
+          # No longer committing history.json (noise in PRs).
+          # It will be uploaded as an artifact instead.
+          if [ -f ci/autofix/history.json ] &&
+            [ -s ci/autofix/history.json ] &&
+            jq empty ci/autofix/history.json >/dev/null 2>&1;
+          then
+            echo "[history] Prepared updated history.json (artifact-only mode)"
+          else
+            echo "[history] history.json not produced or invalid"
+          fi
+
+      - name: Upload autofix history artifact (same-repo)
+        if: >-
+          ${{
+            steps.guard.outputs.skip != 'true' &&
+            steps.same_repo.outputs.same == 'true' &&
+            steps.fix_results.outputs.changed == 'true'
+          }}
+        uses: actions/upload-artifact@v7
+        with:
+          retention-days: 30
+          name: autofix-history-pr-${{ inputs.pr_number }}
+          path: ci/autofix/history.json
+          if-no-files-found: ignore
+
+      - name: Generate trend sparkline (same-repo)
+        if: >-
+          ${{
+            steps.guard.outputs.skip != 'true' &&
+            steps.same_repo.outputs.same == 'true' &&
+            steps.fix_results.outputs.changed == 'true'
+          }}
+        shell: bash
+        run: |
+          if [ -f scripts/generate_residual_trend.py ]; then
+            python scripts/generate_residual_trend.py || true
+          fi
+          if [ -f ci/autofix/trend.json ]; then
+            echo "Trend:"
+            cat ci/autofix/trend.json
+          fi
+
+      - name: Record delivery metadata
+        if: steps.guard.outputs.skip != 'true'
+        env:
+          AUTH_MODE: ${{ env.AUTOFIX_AUTH_MODE }}
+          AUTH_REASON: ${{ env.AUTOFIX_AUTH_REASON }}
+          PR_NUMBER: ${{ inputs.pr_number }}
+          RUN_ID: ${{ github.run_id }}
+          SERVER_URL: ${{ github.server_url }}
+          REPOSITORY: ${{ github.repository }}
+          PATCH_UPLOAD_OUTCOME: ${{ steps.upload_patch.outcome }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mode="${AUTH_MODE:-fallback}"
+          reason="${AUTH_REASON:-}"
+          patch="false"
+          if [ "${PATCH_UPLOAD_OUTCOME:-}" = "success" ]; then
+            patch="true"
+          fi
+
+          {
+            echo "AUTOFIX_DELIVERY_MODE=$mode"
+            echo "AUTOFIX_DELIVERY_REASON=$reason"
+            echo "AUTOFIX_PATCH_AVAILABLE=$patch"
+          } >> "$GITHUB_ENV"
+
+          if [ "$patch" = "true" ]; then
+            artifact="autofix-patch-pr-${PR_NUMBER:-}"
+            url="${SERVER_URL}/${REPOSITORY}/actions/runs/${RUN_ID}#artifacts"
+            {
+              echo "AUTOFIX_PATCH_ARTIFACT=$artifact"
+              echo "AUTOFIX_PATCH_URL=$url"
+            } >> "$GITHUB_ENV"
+          fi
+
+      - name: Checkout Workflows for PR comment action
+        if: steps.guard.outputs.skip != 'true'
+        uses: actions/checkout@v7
+        with:
+          repository: iamkayleb/Workflows
+          ref: ${{ steps.workflows_ref.outputs.ref }}
+          sparse-checkout: |
+            .github/actions/build-pr-comment
+            scripts/build_autofix_pr_comment.py
+          path: workflows-lib
+          fetch-depth: 1
+
+      - name: Build consolidated PR comment
+        id: build_comment
+        if: steps.guard.outputs.skip != 'true'
+        env:
+          AUTOFIX_MODE: ${{ steps.fix_results.outputs.mode }}
+          AUTOFIX_CLEAN_LABEL: ${{ inputs.clean_label }}
+        uses: ./workflows-lib/.github/actions/build-pr-comment
+        with:
+          output: autofix_pr_comment.md
+          pr-number: ${{ inputs.pr_number }}
+          scripts-path: workflows-lib/scripts
+
+      - name: Upsert consolidated PR comment
+        if: >-
+          ${{
+            steps.guard.outputs.skip != 'true' &&
+            steps.build_comment.outputs.should-post == 'true' &&
+            inputs.suppress_comments != true
+          }}
+        uses: actions/github-script@v9
+        env:
+          PR_NUMBER: ${{ inputs.pr_number }}
+        with:
+          script: |
+            // # best-effort: this ancillary API failure is logged; reconciliation or the primary workflow result remains authoritative.
+            const fs = require('fs');
+            const marker = '<!-- AUTOFIX REPORT -->';
+            const body = fs.readFileSync('autofix_pr_comment.md', 'utf8');
+            const prNumber = Number(process.env.PR_NUMBER || '0');
+            if (!prNumber) {
+              core.info('No pull request number available; skipping PR comment update.');
+              return;
+            }
+            const retryHelperPath = './.github/scripts/github-api-with-retry.js';
+            const retryHelpers = fs.existsSync(retryHelperPath)
+              ? require(retryHelperPath)
+              : {
+                  withRetry: (fn) => fn(),
+                  paginateWithRetry: (githubInstance, method, params) =>
+                    githubInstance.paginate(method, params),
+                };
+            const { withRetry, paginateWithRetry } = retryHelpers;
+            try {
+              // Fetch existing comments once (first 100 is ample for typical PRs)
+              const comments = await paginateWithRetry(
+                github,
+                github.rest.issues.listComments,
+                {
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number: prNumber,
+                  per_page: 100,
+                },
+              );
+              const existing = comments.find(
+                (comment) => comment.body && comment.body.includes(marker),
+              );
+              if (existing) {
+                await withRetry(() =>
+                  github.rest.issues.updateComment({
+                    owner: context.repo.owner,
+                    repo: context.repo.repo,
+                    comment_id: existing.id,
+                    body,
+                  }),
+                );
+                console.log('Updated existing autofix status comment.');
+              } else {
+                await withRetry(() =>
+                  github.rest.issues.createComment({
+                    owner: context.repo.owner,
+                    repo: context.repo.repo,
+                    issue_number: prNumber,
+                    body,
+                  }),
+                );
+                console.log('Created new autofix status comment.');
+              }
+            } catch (error) {
+              const message = String(error?.message || error || '');
+              if (message.toLowerCase().includes('rate limit')) {
+                core.warning(`Rate limited while updating autofix comment; skipping. ${message}`);
+                return;
+              }
+              throw error;
+            }
+
+      - name: Upsert clean-mode file summary comment
+        if: >-
+          ${{
+            steps.guard.outputs.skip != 'true' &&
+            steps.clean_mode.outputs.enabled == 'true' &&
+            steps.fix_results.outputs.changed == 'true' &&
+            inputs.suppress_comments != true
+          }}
+        uses: actions/github-script@v9
+        env:
+          PR_NUMBER: ${{ inputs.pr_number }}
+          FILE_LIST: ${{ steps.fix_results.outputs.file_list }}
+          CLEAN_LABEL: ${{ inputs.clean_label }}
+        with:
+          script: |
+            const prNumber = Number(
+              process.env.PR_NUMBER || context.payload.pull_request?.number || 0,
+            );
+            if (!prNumber) {
+              core.info('No pull request number available; skipping clean-mode summary comment.');
+              return;
+            }
+            const fs = require('fs');
+            const retryHelperPath = './.github/scripts/github-api-with-retry.js';
+            const retryHelpers = fs.existsSync(retryHelperPath)
+              ? require(retryHelperPath)
+              : {
+                  withRetry: (fn) => fn(),
+                  paginateWithRetry: (githubInstance, method, params) =>
+                    githubInstance.paginate(method, params),
+                };
+            const { withRetry, paginateWithRetry } = retryHelpers;
+            const marker = '<!-- autofix-clean-summary -->';
+            const filesRaw = (process.env.FILE_LIST || '')
+              .split('\n')
+              .map((line) => line.trim())
+              .filter(Boolean);
+            if (!filesRaw.length) {
+              core.info('No files recorded for clean summary; skipping comment.');
+              return;
+            }
+            const cleanLabel = (process.env.CLEAN_LABEL || '').trim();
+            const labelSuffix = cleanLabel ? ` (\`${cleanLabel}\`)` : '';
+            const header = `Clean-mode cosmetic autofix${labelSuffix} updated these files:`;
+            const bodyLines = [
+              marker,
+              header,
+              '',
+              ...filesRaw.map((file) => `- \`${file}\``),
+            ];
+            const body = bodyLines.join('\n');
+            const comments = await paginateWithRetry(
+              github,
+              github.rest.issues.listComments,
+              {
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: prNumber,
+                per_page: 100,
+              },
+            );
+            const existing = comments.find(
+              (comment) => comment.body && comment.body.includes(marker),
+            );
+            if (existing) {
+              await withRetry(() =>
+                github.rest.issues.updateComment({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  comment_id: existing.id,
+                  body,
+                }),
+              );
+              core.info('Updated existing clean-mode summary comment.');
+            } else {
+              await withRetry(() =>
+                github.rest.issues.createComment({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number: prNumber,
+                  body,
+                }),
+              );
+              core.info('Created new clean-mode summary comment.');
+            }
+
+      - name: Upsert safe sweep file summary comment
+        if: >-
+          ${{
+            steps.guard.outputs.skip != 'true' &&
+            steps.clean_mode.outputs.enabled != 'true' &&
+            steps.fix_results.outputs.changed == 'true' &&
+            inputs.suppress_comments != true
+          }}
+        uses: actions/github-script@v9
+        env:
+          PR_NUMBER: ${{ inputs.pr_number }}
+          FILE_LIST: ${{ steps.fix_results.outputs.file_list }}
+        with:
+          script: |
+            const prNumber = Number(
+              process.env.PR_NUMBER || context.payload.pull_request?.number || 0,
+            );
+            if (!prNumber) {
+              core.info('No pull request number available; skipping safe sweep summary comment.');
+              return;
+            }
+            const fs = require('fs');
+            const retryHelperPath = './.github/scripts/github-api-with-retry.js';
+            const retryHelpers = fs.existsSync(retryHelperPath)
+              ? require(retryHelperPath)
+              : {
+                  withRetry: (fn) => fn(),
+                  paginateWithRetry: (githubInstance, method, params) =>
+                    githubInstance.paginate(method, params),
+                };
+            const { withRetry, paginateWithRetry } = retryHelpers;
+            const marker = '<!-- autofix-file-summary -->';
+            const filesRaw = (process.env.FILE_LIST || '')
+              .split('\n')
+              .map((line) => line.trim())
+              .filter(Boolean);
+            if (!filesRaw.length) {
+              core.info('No files recorded for safe sweep summary; skipping comment.');
+              return;
+            }
+            const header = 'Autofix updated these files:';
+            const bodyLines = [
+              marker,
+              header,
+              '',
+              ...filesRaw.map((file) => `- \`${file}\``),
+            ];
+            const body = bodyLines.join('\n');
+            const comments = await paginateWithRetry(
+              github,
+              github.rest.issues.listComments,
+              {
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: prNumber,
+                per_page: 100,
+              },
+            );
+            const existing = comments.find(
+              (comment) => comment.body && comment.body.includes(marker),
+            );
+            if (existing) {
+              await withRetry(() =>
+                github.rest.issues.updateComment({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  comment_id: existing.id,
+                  body,
+                }),
+              );
+              core.info('Updated existing safe sweep summary comment.');
+            } else {
+              await withRetry(() =>
+                github.rest.issues.createComment({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number: prNumber,
+                  body,
+                }),
+              );
+              core.info('Created new safe sweep summary comment.');
+            }
+
+      - name: Regression detector (same-repo)
+        if: >-
+          ${{
+            steps.guard.outputs.skip != 'true' &&
+            steps.same_repo.outputs.same == 'true'
+          }}
+        uses: actions/github-script@v9
+        with:
+          script: |
+            // # best-effort: this ancillary API failure is logged; reconciliation or the primary workflow result remains authoritative.
+            const fs = require('fs');
+            const retryHelperPath = './.github/scripts/github-api-with-retry.js';
+            const retryHelpers = fs.existsSync(retryHelperPath)
+              ? require(retryHelperPath)
+              : {
+                  withRetry: (fn) => fn(),
+                  paginateWithRetry: (githubInstance, method, params) =>
+                    githubInstance.paginate(method, params),
+                };
+            const { withRetry } = retryHelpers;
+            let hist = [];
+            try {
+              hist = JSON.parse(fs.readFileSync('ci/autofix/history.json', 'utf8'));
+            } catch (error) {
+              return;
+            }
+            if (!Array.isArray(hist) || hist.length < 5) {
+              return;
+            }
+            const last = hist.slice(-1)[0];
+            const prev = hist.slice(-6, -1); // previous 5 points
+            const avgPrev = prev.reduce((acc, item) => acc + (item.remaining || 0), 0) /
+              prev.length;
+            const spike = avgPrev > 0 ? (last.remaining - avgPrev) / avgPrev : 0;
+            const THRESH = 0.35; // 35% jump threshold
+            if (spike <= THRESH) {
+              return;
+            }
+            const issueTitle = 'lint regression: residual spike';
+            // Check for existing open issue
+            const issues = await withRetry(() =>
+              github.rest.issues.listForRepo({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                state: 'open',
+                labels: 'autofix:regression',
+              }),
+            );
+            if (issues.data.some((issue) => issue.title === issueTitle)) {
+              return;
+            }
+            const body = [
+              'Detected residual lint spike exceeding threshold.',
+              `Latest remaining: ${last.remaining}`,
+              `Previous avg (5 runs): ${avgPrev.toFixed(2)}`,
+              `Relative increase: ${(spike*100).toFixed(1)}%`,
+              '',
+              'Action items:',
+              '- Investigate new codes in last run classification',
+              '- Consider targeted fixes or allowlist pruning',
+              '',
+              'This issue was auto-generated.'
+            ].join('\n');
+            await withRetry(() =>
+              github.rest.issues.create({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                title: issueTitle,
+                body,
+                labels: ['autofix:regression'],
+              }),
+            );
+
+      - name: Emit JSON report (same-repo)
+        if: >-
+          ${{
+            steps.guard.outputs.skip != 'true' &&
+            steps.same_repo.outputs.same == 'true'
+          }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Use local script if available, otherwise fall back to Workflows scripts
+          if [ -f .github/scripts/autofix_emit_report.py ]; then
+            if ! python .github/scripts/autofix_emit_report.py; then
+              echo '{"error":"merge_failed"}' > autofix_report.json
+            fi
+          elif [ -f "${WORKFLOWS_SCRIPTS_PATH}/.github/scripts/autofix_emit_report.py" ]; then
+            if ! python "${WORKFLOWS_SCRIPTS_PATH}/.github/scripts/autofix_emit_report.py"; then
+              echo '{"error":"merge_failed"}' > autofix_report.json
+            fi
+          else
+            echo '{"error":"script_not_found"}' > autofix_report.json
+          fi
+          echo "Enriched report ready."
+        env:
+          PR_NUMBER: ${{ inputs.pr_number }}
+          REPORT_MODE: ${{ steps.fix_results.outputs.mode }}
+          REPORT_CHANGED: ${{ steps.fix_results.outputs.changed }}
+          REPORT_REMAINING: ${{ steps.fix_results.outputs.remaining_issues }}
+          REPORT_NEW: ${{ steps.fix_results.outputs.new_issues }}
+          REPORT_FILE_LIST: ${{ steps.fix_results.outputs.file_list }}
+
+      - name: Upload JSON report
+        if: >-
+          ${{
+            steps.guard.outputs.skip != 'true' &&
+            steps.same_repo.outputs.same == 'true'
+          }}
+        uses: actions/upload-artifact@v7
+        with:
+          retention-days: 30
+          name: autofix-report-pr-${{ inputs.pr_number }}
+          path: autofix_report.json
+
+      - name: Summary
+        if: always()
+        env:
+          MODE: ${{ steps.fix_results.outputs.mode }}
+          FILE_LIST: ${{ steps.fix_results.outputs.file_list }}
+          CHANGED: ${{ steps.fix_results.outputs.changed }}
+          SAME_REPO: ${{ steps.same_repo.outputs.same }}
+          REMAINING: ${{ steps.fix_results.outputs.remaining_issues }}
+          NEW_ISSUES: ${{ steps.fix_results.outputs.new_issues }}
+          PATCH_PR_NUMBER: ${{ inputs.pr_number }}
+          GUARD_SKIP: ${{ steps.guard.outputs.skip }}
+          DELIVERY_MODE: ${{ env.AUTOFIX_DELIVERY_MODE }}
+          DELIVERY_REASON: ${{ env.AUTOFIX_DELIVERY_REASON }}
+          PATCH_AVAILABLE: ${{ env.AUTOFIX_PATCH_AVAILABLE }}
+        run: |
+          set -euo pipefail
+
+          mode_value="${MODE:-standard}"
+          guard_value="${GUARD_SKIP:-false}"
+          remaining_value="${REMAINING:-0}"
+          new_value="${NEW_ISSUES:-0}"
+          delivery_mode="${DELIVERY_MODE:-unknown}"
+          delivery_reason="${DELIVERY_REASON:-}"
+          patch_flag="${PATCH_AVAILABLE:-false}"
+
+          {
+            echo "### Reusable Autofix Summary"
+            echo "Loop guard skip: ${guard_value}"
+            echo "Mode: ${mode_value}"
+            echo "Applied changes: ${CHANGED:-false}"
+            echo "Same repo: ${SAME_REPO:-false}"
+            echo "Delivery path: ${delivery_mode}"
+            if [ -n "${delivery_reason}" ]; then
+              echo "Delivery note: ${delivery_reason}"
+            fi
+            echo "Remaining ruff issues: ${remaining_value}"
+            echo "New (non-allowlisted) ruff issues: ${new_value}"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if [ "${patch_flag}" = "true" ]; then
+            echo "Patch artifact: autofix-patch-pr-${PATCH_PR_NUMBER}" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+          if [ "$mode_value" = "clean" ] && [ -n "${FILE_LIST:-}" ]; then
+            {
+              echo ""
+              echo "Tests-only files updated:"
+            } >> "$GITHUB_STEP_SUMMARY"
+            printf '%s\n' "${FILE_LIST:-}" | while IFS= read -r file; do
+              [ -z "$file" ] && continue
+              echo "- \`$file\`" >> "$GITHUB_STEP_SUMMARY"
+            done
+          fi
+
+      - name: Finalize outputs
+        id: finalize
+        if: always()
+        env:
+          GUARD_SKIP: ${{ steps.guard.outputs.skip }}
+          MODE: ${{ steps.fix_results.outputs.mode }}
+          CHANGED: ${{ steps.fix_results.outputs.changed }}
+          REMAINING: ${{ steps.fix_results.outputs.remaining_issues }}
+          NEW_ISSUES: ${{ steps.fix_results.outputs.new_issues }}
+          FILE_LIST: ${{ steps.fix_results.outputs.file_list }}
+          AUTOFIX_DELIVERY_MODE: ${{ env.AUTOFIX_DELIVERY_MODE }}
+          AUTOFIX_DELIVERY_REASON: ${{ env.AUTOFIX_DELIVERY_REASON }}
+          PATCH_UPLOAD_OUTCOME: ${{ steps.upload_patch.outcome }}
+          TRIGGER_CONCLUSION: ${{ inputs.trigger_conclusion }}
+          TRIGGER_CLASS: ${{ inputs.trigger_class }}
+          TRIGGER_REASON: ${{ inputs.trigger_reason }}
+          TRIGGER_HEAD: ${{ inputs.trigger_head }}
+        run: |
+          set -euo pipefail
+          skip_flag="${GUARD_SKIP:-false}"
+          ran="true"
+          if [ "$skip_flag" = "true" ]; then
+            ran="false"
+          fi
+          changed="${CHANGED:-false}"
+          remaining="${REMAINING:-0}"
+          new_issues="${NEW_ISSUES:-0}"
+          mode_value="${MODE:-standard}"
+          file_list="${FILE_LIST:-}"
+          delivery_mode="${AUTOFIX_DELIVERY_MODE:-fallback}"
+          delivery_reason="${AUTOFIX_DELIVERY_REASON:-}"
+          patch="false"
+          if [ "${PATCH_UPLOAD_OUTCOME:-}" = "success" ]; then
+            patch="true"
+          fi
+          skip_reason=""
+          if [ "$skip_flag" = "true" ]; then
+            skip_reason="loop-guard"
+          fi
+          {
+            echo "ran=${ran}"
+            echo "changed=${changed}"
+            echo "remaining=${remaining}"
+            echo "new=${new_issues}"
+            echo "mode=${mode_value}"
+            echo "patch_available=${patch}"
+            echo "delivery_mode=${delivery_mode}"
+            echo "delivery_reason=${delivery_reason}"
+            echo "skip_reason=${skip_reason}"
+            echo "trigger_conclusion=${TRIGGER_CONCLUSION}"
+            echo "trigger_class=${TRIGGER_CLASS}"
+            echo "trigger_reason=${TRIGGER_REASON}"
+            echo "trigger_head=${TRIGGER_HEAD}"
+          } >> "$GITHUB_OUTPUT"
+          if [ -n "$file_list" ]; then
+            {
+              echo "file_list<<AUTOFIX_DELIMITER_$$"
+              printf '%s\n' "$file_list"
+              echo "AUTOFIX_DELIMITER_$$"
+            } >> "$GITHUB_OUTPUT"
+          fi

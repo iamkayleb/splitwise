@@ -1,0 +1,200 @@
+name: Health 42 Actionlint
+
+on:
+  workflow_call:
+    inputs:
+      reporter:
+        required: false
+        type: string
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: write
+  checks: write
+
+concurrency:
+  group: actionlint-${{ github.repository }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: workflow lint (maint-36)
+    runs-on: ubuntu-latest
+    env:
+      ACTIONLINT_VERSION: '1.7.3'
+      REVIEWDOG_VERSION: '0.21.0'
+    steps:
+      - name: Compute REPORTER value
+        id: set-reporter
+        env:
+          # `inputs` covers workflow_call AND workflow_dispatch, so no JSON
+          # round-trip is needed. The previous expression was
+          # fromJson(github.event.inputs || '{}'), which FAILS on
+          # workflow_dispatch: github.event.inputs is an OBJECT there, not a JSON
+          # string, so the run never starts -
+          # "Unexpected character encountered while parsing value: O".
+          # Scheduled and pull_request runs passed because inputs is null there,
+          # which is why this stayed hidden since 2026-06.
+          REPORTER_FROM_CALL: ${{ inputs.reporter || '' }}
+          REPORTER_FROM_VAR: ${{ vars.HEALTH42_REPORTER || '' }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          if [ -n "${REPORTER_FROM_CALL}" ]; then
+            echo "reporter=${REPORTER_FROM_CALL}" >> "$GITHUB_OUTPUT"
+          elif [ -n "${REPORTER_FROM_VAR}" ]; then
+            echo "reporter=${REPORTER_FROM_VAR}" >> "$GITHUB_OUTPUT"
+          elif [ "${EVENT_NAME}" = "pull_request" ]; then
+            echo "reporter=github-pr-review" >> "$GITHUB_OUTPUT"
+          else
+            echo "reporter=github-check" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v7
+
+      - name: Compute actionlint allowlist
+        id: allowlist
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - '.github/actionlint-allowlist.txt' "$GITHUB_OUTPUT" <<'PY'
+          import sys
+          from pathlib import Path
+
+
+          def load_entries(path: Path) -> list[str]:
+              if not path.is_file():
+                  return []
+              entries: list[str] = []
+              for raw in path.read_text(encoding='utf-8').splitlines():
+                  line = raw.strip()
+                  if not line or line.startswith('#'):
+                      continue
+                  entries.append(line)
+              return entries
+
+
+          entries = load_entries(Path(sys.argv[1]))
+          args_path = Path('actionlint-allowlist.args')
+          if entries:
+              args_path.write_text(
+                  '\n'.join(f'-ignore={entry}' for entry in entries) + '\n',
+                  encoding='utf-8',
+              )
+          else:
+              args_path.write_text('', encoding='utf-8')
+
+          with Path(sys.argv[2]).open('a', encoding='utf-8') as handle:
+              handle.write(f'args_file={args_path}\n')
+          PY
+
+      - name: Restore cached actionlint
+        id: actionlint-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cache/actionlint
+          key: actionlint-${{ runner.os }}-${{ env.ACTIONLINT_VERSION }}
+
+      - name: Install actionlint
+        if: steps.actionlint-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.cache/actionlint"
+          actionlint_prefix="https://github.com/rhysd/actionlint/releases/download"
+          actionlint_base="${actionlint_prefix}/v${ACTIONLINT_VERSION}"
+          actionlint_url="${actionlint_base}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          curl -sSL "$actionlint_url" | tar -xz -C "$HOME/.cache/actionlint" actionlint
+          chmod +x "$HOME/.cache/actionlint/actionlint"
+
+      - name: Restore cached reviewdog
+        id: reviewdog-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cache/reviewdog
+          key: reviewdog-${{ runner.os }}-${{ env.REVIEWDOG_VERSION }}
+
+      - name: Install reviewdog
+        if: steps.reviewdog-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.cache/reviewdog"
+          reviewdog_prefix="https://raw.githubusercontent.com/reviewdog/reviewdog"
+          reviewdog_base="${reviewdog_prefix}/v${REVIEWDOG_VERSION}"
+          reviewdog_url="${reviewdog_base}/install.sh"
+          curl -sSL "$reviewdog_url" | sh -s -- -b "$HOME/.cache/reviewdog" "v${REVIEWDOG_VERSION}"
+
+      - name: Add linters to PATH
+        shell: bash
+        run: |
+          echo "$HOME/.cache/actionlint" >> "$GITHUB_PATH"
+          echo "$HOME/.cache/reviewdog" >> "$GITHUB_PATH"
+
+      - name: Show tool versions
+        shell: bash
+        run: |
+          actionlint -version
+          reviewdog -version
+
+      - name: Run actionlint
+        id: actionlint
+        shell: bash
+        env:
+          ALLOWLIST_FILE: ${{ steps.allowlist.outputs.args_file }}
+          REPORTER: ${{ steps.set-reporter.outputs.reporter }}
+          REVIEWDOG_GITHUB_API_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          extra_args=()
+          if [ -n "${ALLOWLIST_FILE:-}" ] && [ -f "$ALLOWLIST_FILE" ]; then
+            mapfile -t extra_args < <(sed -e 's/[[:space:]]*$//' -e '/^$/d' "$ALLOWLIST_FILE")
+          fi
+
+          extra_args+=("-no-color")
+
+          tmpdir="$(mktemp -d)"
+          oneline_output="${tmpdir}/actionlint.oneline"
+
+          lint_status=0
+          if ! actionlint "${extra_args[@]}" -oneline >"${oneline_output}"; then
+            lint_status=$?
+            echo '::group::actionlint (text output)'
+            cat "${oneline_output}"
+            echo '::endgroup::'
+          fi
+
+          rd_status=0
+          # The error format pattern below maps output fields as follows:
+          # %t: type, %f: file, %l: line, %c: column, %m: message
+          if ! reviewdog -efm="%t:%f:%l:%c: %m" \
+              -name="maint-36 actionlint" \
+              -reporter="$REPORTER" \
+              -filter-mode="nofilter" \
+              -level="warning" \
+              -fail-level="error" <"${oneline_output}"; then
+            rd_status=$?
+          fi
+
+          rm -rf "${tmpdir}"
+
+          if [ "$lint_status" -ne 0 ]; then
+            exit "$lint_status"
+          fi
+
+          exit "$rd_status"
+
+      - name: Publish lint summary
+        if: always()
+        env:
+          REPORTER: ${{ steps.set-reporter.outputs.reporter }}
+        run: |
+          if [ -n "${{ steps.actionlint.outcome }}" ]; then
+            {
+              echo '## maint-36 actionlint'
+              echo "- Outcome: ${{ steps.actionlint.outcome }}"
+              if [ -n "${REPORTER}" ]; then
+                echo "- Reporter: ${REPORTER}"
+              fi
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi

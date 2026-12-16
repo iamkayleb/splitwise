@@ -1,0 +1,321 @@
+name: Agents Moderate Connector Comments
+
+on:
+  issue_comment:
+    types: [created]
+
+permissions:
+  issues: write
+  pull-requests: read
+  contents: read
+
+env:
+  MODERATION_DENY_LIST: ${{ vars.AGENTS_CONNECTOR_DENY_LIST || '' }}
+  MODERATION_ALLOW_LIST: ${{ vars.AGENTS_CONNECTOR_ALLOW_LIST || '' }}
+  MODERATION_DEBUG_LABEL: agents:debug
+
+concurrency:
+  group: agents-moderate-connector-${{ github.event.issue.number || github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  moderate:
+    if: >-
+      ${{ github.event.issue.pull_request && github.event.comment && github.event.comment.user }}
+    name: Moderate connector-authored comments
+    runs-on: ubuntu-latest
+    outputs:
+      moderated: ${{ steps.evaluate.outputs.delete || 'false' }}
+    steps:
+      - name: Checkout eligibility action
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: >-
+            ${{ github.event.pull_request.base.sha ||
+            github.sha ||
+            github.event.repository.default_branch ||
+            github.event.workflow_run.repository.default_branch }}
+          sparse-checkout: .github/actions/agent-event-eligibility
+          sparse-checkout-cone-mode: false
+
+      # Escape hatch: set mode: warning if false-negative skips appear post-merge.
+      - name: Check event eligibility
+        id: eligibility
+        uses: ./.github/actions/agent-event-eligibility
+        with:
+          expected-actions: created
+          custom-predicate: >-
+            issue.pull_request.url && comment && comment.user &&
+            comment.user.type == 'Bot' && comment.body != ''
+
+      - name: Checkout retry helpers
+        if: steps.eligibility.outputs.should-run == 'true'
+        uses: actions/checkout@v7
+        with:
+          sparse-checkout: |
+            .github/actions/setup-api-client
+            .github/scripts/error_classifier.js
+            .github/scripts/github-api-with-retry.js
+            .github/scripts/token_load_balancer.js
+          sparse-checkout-cone-mode: false
+      - name: Setup API client
+        if: steps.eligibility.outputs.should-run == 'true'
+        uses: ./.github/actions/setup-api-client
+        with:
+          # named inputs, not the whole secrets context (see #3185)
+          github_token: ${{ github.token }}
+          service_bot_pat: ${{ secrets.SERVICE_BOT_PAT }}
+          actions_bot_pat: ${{ secrets.ACTIONS_BOT_PAT }}
+          owner_pr_pat: ${{ secrets.OWNER_PR_PAT }}
+          agents_automation_pat: ${{ secrets.AGENTS_AUTOMATION_PAT }}
+          workflows_app_id: ${{ secrets.WORKFLOWS_APP_ID }}
+          workflows_app_private_key: ${{ secrets.WORKFLOWS_APP_PRIVATE_KEY }}
+          keepalive_app_id: ${{ secrets.KEEPALIVE_APP_ID }}
+          keepalive_app_private_key: ${{ secrets.KEEPALIVE_APP_PRIVATE_KEY }}
+          gh_app_id: ${{ secrets.GH_APP_ID }}
+          gh_app_private_key: ${{ secrets.GH_APP_PRIVATE_KEY }}
+          app_1_id: ${{ secrets.APP_1_ID }}
+          app_1_private_key: ${{ secrets.APP_1_PRIVATE_KEY }}
+          app_2_id: ${{ secrets.APP_2_ID }}
+          app_2_private_key: ${{ secrets.APP_2_PRIVATE_KEY }}
+
+
+
+      - name: Evaluate comment for moderation
+        if: steps.eligibility.outputs.should-run == 'true'
+        id: evaluate
+        uses: actions/github-script@v9
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          script: |
+            // # best-effort: if the debug-label lookup fails, refuse deletion and defer
+            // moderation; this preserves the debug escape hatch without failing the event.
+            const fs = require('fs');
+            const retryHelperPath = './.github/scripts/github-api-with-retry.js';
+            const retryHelpers = fs.existsSync(retryHelperPath)
+              ? require(retryHelperPath)
+              : {
+                  withRetry: (fn) => fn(),
+                  paginateWithRetry: (githubInstance, method, params) =>
+                    githubInstance.paginate(method, params),
+                };
+            const { withRetry } = retryHelpers;
+            const normaliseList = (value) =>
+              String(value || '')
+                .split(',')
+                .map((entry) => entry.trim().toLowerCase())
+                .filter(Boolean);
+
+            const denyListRaw =
+              (process.env.MODERATION_DENY_LIST || '').trim() ||
+              'chatgpt-codex-connector[bot]';
+            const allowListRaw =
+              (process.env.MODERATION_ALLOW_LIST || '').trim() ||
+              'stranske,stranske-automation-bot,maintainers';
+
+            const deny = new Set(normaliseList(denyListRaw));
+            const allow = new Set(normaliseList(allowListRaw));
+
+            const comment = context.payload?.comment;
+            const issue = context.payload?.issue;
+            const { owner, repo } = context.repo;
+
+            if (!comment || !issue?.number) {
+              core.info('Moderation skipped: missing comment or issue context.');
+              core.setOutput('delete', 'false');
+              return;
+            }
+
+            const login = String(comment?.user?.login || '').toLowerCase();
+            if (!login) {
+              core.info('Moderation skipped: comment author login unavailable.');
+              core.setOutput('delete', 'false');
+              return;
+            }
+
+            if (allow.has(login)) {
+              core.info(`Moderation skipped: @${login} is allow-listed.`);
+              core.setOutput('delete', 'false');
+              return;
+            }
+
+            if (!deny.has(login)) {
+              core.info(`Moderation skipped: @${login} not present in deny list.`);
+              core.setOutput('delete', 'false');
+              return;
+            }
+
+            let hasDebugLabel = false;
+            try {
+              const response = await withRetry(() =>
+                github.rest.issues.get({
+                  owner,
+                  repo,
+                  issue_number: issue.number,
+                })
+              );
+              const labels = Array.isArray(response?.data?.labels) ? response.data.labels : [];
+              hasDebugLabel = labels.some((label) => {
+                if (!label) {
+                  return false;
+                }
+                if (typeof label === 'string') {
+                  return label.trim().toLowerCase() === process.env.MODERATION_DEBUG_LABEL;
+                }
+                const labelName = String(label?.name || '');
+                return labelName.trim().toLowerCase() === process.env.MODERATION_DEBUG_LABEL;
+              });
+            } catch (error) {
+              const message = error instanceof Error ? error.message : String(error);
+              core.warning(`Moderation label scan failed; refusing deletion: ${message}`);
+              core.setOutput('delete', 'false');
+              return;
+            }
+
+            if (hasDebugLabel) {
+              core.info('Moderation skipped: debug label present on PR.');
+              core.setOutput('delete', 'false');
+              return;
+            }
+
+            // Check if this comment contains legitimate work content that should be preserved.
+            // Work summaries typically include: checklist updates, code references, commit info,
+            // task completion markers, or substantive status updates.
+            const body = String(comment?.body || '').toLowerCase();
+            const preservePatterns = [
+              /- \[x\]/,                          // Checked checkbox (task completed)
+              /#### (scope|tasks|acceptance)/,   // Checklist section headers
+              /## (summary|status|progress)/,    // Status update headers
+              /commit[s]?\s+[a-f0-9]{7,40}/,        // Commit references
+              /\bimplemented\b.{0,100}?\b(test|fix|add|update)/,  // Implementation language
+              /\bpushed\b.*\bcommit/,             // Pushed commits
+              /\bcompleted\b.*\btask/,            // Task completion
+              /```\w+/,                           // Code blocks
+              /\bfile[s]?\s+changed/,            // File change summaries
+              /\btest[s]?\s+(pass|fail|added)/,  // Test status
+            ];
+
+            const hasWorkContent = preservePatterns.some((pattern) => pattern.test(body));
+            if (hasWorkContent) {
+              core.info(
+                `Moderation skipped: comment ${comment.id} contains work content ` +
+                  '(checklist/commits/code).'
+              );
+              core.setOutput('delete', 'false');
+              return;
+            }
+
+            // Also preserve comments that are substantively long (likely status updates, not noise)
+            const wordCount = body.split(/\s+/).filter(Boolean).length;
+            if (wordCount > 100) {
+              core.info(
+                `Moderation skipped: comment ${comment.id} has ${wordCount} words ` +
+                  '(likely substantive).'
+              );
+              core.setOutput('delete', 'false');
+              return;
+            }
+
+            // Check for known noise patterns that should be deleted
+            const noisePatterns = [
+              /to use codex here/i,
+              /create a codex account/i,
+              /sign up for codex/i,
+              /codex is not available/i,
+              /unable to process/i,
+              /i cannot initiate/i,
+              /cannot start new/i,
+            ];
+
+            const isNoise = noisePatterns.some((pattern) => pattern.test(body));
+            if (!isNoise) {
+              core.info(
+                `Moderation skipped: comment ${comment.id} does not match known noise patterns.`
+              );
+              core.setOutput('delete', 'false');
+              return;
+            }
+
+            core.info(
+              `Connector moderation triggered for comment ${comment.id} by @${login} ` +
+                '(matched noise pattern).'
+            );
+            core.setOutput('delete', 'true');
+            core.setOutput('comment_id', String(comment.id || ''));
+            core.setOutput('author', login);
+
+      - name: Mint GitHub App token (preferred)
+        id: app_token
+        if: steps.evaluate.outputs.delete == 'true'
+        continue-on-error: true
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ secrets.WORKFLOWS_APP_ID }}
+          private-key: ${{ secrets.WORKFLOWS_APP_PRIVATE_KEY }}
+
+      - name: Select authentication token (app > PAT > GITHUB_TOKEN)
+        id: select_token
+        if: steps.evaluate.outputs.delete == 'true'
+        env:
+          APP_TOKEN: ${{ steps.app_token.outputs.token || '' }}
+          ACTIONS_TOKEN: ${{ secrets.ACTIONS_BOT_PAT }}
+          SERVICE_TOKEN: ${{ secrets.SERVICE_BOT_PAT }}
+        run: |
+          set -euo pipefail
+          if [ -n "${APP_TOKEN:-}" ]; then
+            echo "token=${APP_TOKEN}" >> "$GITHUB_OUTPUT"
+            echo "source=WORKFLOWS_APP" >> "$GITHUB_OUTPUT"
+          elif [ -n "${ACTIONS_TOKEN:-}" ]; then
+            echo "token=${ACTIONS_TOKEN}" >> "$GITHUB_OUTPUT"
+            echo "source=ACTIONS_BOT_PAT" >> "$GITHUB_OUTPUT"
+          elif [ -n "${SERVICE_TOKEN:-}" ]; then
+            echo "token=${SERVICE_TOKEN}" >> "$GITHUB_OUTPUT"
+            echo "source=SERVICE_BOT_PAT" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::Moderation requires WORKFLOWS_APP or ACTIONS_BOT_PAT" >&2
+            echo "::error::(or SERVICE_BOT_PAT as fallback)." >&2
+            exit 1
+          fi
+
+      - name: Delete connector comment
+        if: steps.evaluate.outputs.delete == 'true'
+        uses: actions/github-script@v9
+        env:
+          COMMENT_ID: ${{ steps.evaluate.outputs.comment_id }}
+        with:
+          github-token: ${{ steps.select_token.outputs.token }}
+          script: |
+            const fs = require('fs');
+            const retryHelperPath = './.github/scripts/github-api-with-retry.js';
+            const retryHelpers = fs.existsSync(retryHelperPath)
+              ? require(retryHelperPath)
+              : {
+                  withRetry: (fn) => fn(),
+                  paginateWithRetry: (githubInstance, method, params) =>
+                    githubInstance.paginate(method, params),
+                };
+            const { withRetry } = retryHelpers;
+            const commentId = Number(process.env.COMMENT_ID || 0);
+            if (!Number.isFinite(commentId) || commentId <= 0) {
+              core.setFailed('Unable to delete connector comment: invalid comment id.');
+              return;
+            }
+
+            const { owner, repo } = context.repo;
+
+            await withRetry(() =>
+              github.rest.issues.deleteComment({
+                owner,
+                repo,
+                comment_id: commentId,
+              })
+            );
+            core.info(`Deleted connector comment ${commentId}.`);
+
+      - name: Summarise moderation
+        if: steps.evaluate.outputs.delete == 'true'
+        run: |
+          comment_id="${{ steps.evaluate.outputs.comment_id }}"
+          author="${{ steps.evaluate.outputs.author }}"
+          printf 'Deleted connector comment %s authored by @%s.\n' \
+            "${comment_id}" "${author}" >>"$GITHUB_STEP_SUMMARY"

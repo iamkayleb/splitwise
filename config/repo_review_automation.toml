@@ -1,0 +1,225 @@
+# Weekly repo-review automation configuration.
+#
+# This file documents the cron automation that drives the weekly
+# design-vs-implementation review cycle. The automation is named
+# "reviewed-repo-weekly-design-review" and is invoked by the macOS
+# launchd job / cron via the claude CLI with the coordinator script below.
+#
+# To run manually (skip archiving and evaluator preflight):
+#   python scripts/repo_review_coordinator.py \
+#       --output-dir docs/reports/repo-review \
+#       --registry config/repo_review_registry.json \
+#       --skip-preflight --skip-auto-archive
+#
+# Token path (populated by the token-refresh automation):
+#   ~/.codex/automations/reviewed-repo-weekly-design-review/claude-oauth-token.txt
+
+[automation]
+name = "reviewed-repo-weekly-design-review"
+schedule = "0 9 * * 1"  # Mondays 09:00 local time
+entry_point = "scripts/repo_review_coordinator.py"
+output_dir = "docs/reports/repo-review"
+registry = "config/repo_review_registry.json"
+
+[automation.timeouts]
+round1_per_agent_seconds = 5400   # 90 min
+round2_per_turn_seconds = 2700    # 45 min
+repair_attempts_per_phase = 2     # preserve failure evidence, repair, then retry
+# A stated provider session reset is deferred (not charged as a repair) for up
+# to 6 hours by default. Override with REPO_REVIEW_CAPACITY_WAIT_MAX_SECONDS.
+backlog_scan_seconds = 300
+# The coordinator derives the outer bound from the selected docs: each document
+# gets up to 600s, plus a 900s process buffer, with a 1800s minimum.
+docs_drift_per_doc_seconds = 600
+docs_drift_minimum_seconds = 1800
+docs_drift_buffer_seconds = 900
+scorecard_scan_seconds = 300
+notify_seconds = 60
+
+# ---------------------------------------------------------------------------
+# Operational notes
+#
+# Each note documents one coordinator step: what it does, why it exists,
+# where its output lives, and what to do if it fails.
+# ---------------------------------------------------------------------------
+
+[operational_notes.preflight]
+step = "1. Evaluator preflight"
+description = """
+Runs repo_review_evaluator.py to produce per-repo review-inputs.md,
+remote-progress.md, and archive-progress.md. These are the inputs round-1
+reviewer agents read. The preflight also refreshes stale GitNexus maps for
+active repos (unless --skip-gitnexus-preflight is passed).
+"""
+output = "docs/reports/repo-review/repos/<owner>__<repo>/{review-inputs,remote-progress,archive-progress}.md"
+if_skipped = "--skip-preflight uses whatever inputs are already on disk; safe for re-runs."
+
+[operational_notes.per_repo_rounds]
+step = "2. Per-repo round-1 + round-2 + body-writer"
+description = """
+For each active repo, sequentially:
+  a. Round-1: two independent reviewer agents (codex + claude) each produce
+     findings.json with a ranked candidate set. Reuse requires a runner-written
+     findings.provenance.json whose source_commit exactly matches the current
+     review checkout; stale findings are preserved and regenerated.
+     The nested Codex reviewer runs GPT-6 Astra at high reasoning in both rounds,
+     independently of the coordinator automation's model. Astra requires
+     codex-cli 0.153.2 or newer; older clients fail before review starts. For an intentional
+     trial, set REPO_REVIEW_CODEX_MODEL and REPO_REVIEW_CODEX_REASONING_EFFORT.
+     Standalone Codex body writing keeps its Terra Medium default; its separate
+     overrides are REPO_REVIEW_BODY_WRITER_CODEX_MODEL and
+     REPO_REVIEW_BODY_WRITER_CODEX_REASONING_EFFORT. The weekly coordinator
+     explicitly selects Claude for body writing.
+  b. Skip-this-cycle gate: if round-1 fingerprint matches the prior cycle's
+     converged set, skip round-2 and write a stub converged.json.
+  c. Round-2: negotiation + synthesis → converged.json.
+  d. Body-writer: converts structured candidates into AGENT_ISSUE_FORMAT.md-
+     compliant issue bodies. Uses claude (not codex) to avoid macOS sandbox
+     nesting on apply_patch (empirically verified 2026-05-07).
+Sequential execution is intentional: "1 repo per hour" rate-limit-conservative
+cadence. No global state file — each repo's state lives in state.json.
+
+Each repo phase has a bounded repair loop (two repairs by default). A failed
+attempt is preserved under docs/reports/repo-review/repairs/<repo>/, poisoned
+round-2 turn outputs are quarantined, and the phase is retried. Round-1 also
+repairs derived GitNexus corruption by quarantining .gitnexus and requiring a
+clean forced rebuild at the exact reviewed commit. A Claude session-capacity
+message with a concrete reset time is preserved beside the agent log and
+deferred until that reset without consuming the normal retry budget; parent
+phase timeouts include that bounded wait. If origin/main advances after round
+1, later-phase retries cannot repair stale findings: the coordinator preserves
+and quarantines the repo's entire analysis, then restarts at round 1 so the
+GitNexus map and every finding share the new exact-head provenance. Those full
+repo restarts use the same bounded repair budget. The coordinator returns failure if
+round-1, round-2, body-writer, the final evaluator, or required docs-drift
+publication evidence remains failed.
+"""
+output = "docs/reports/repo-review/round2/<owner>__<repo>/converged.json"
+if_failed = "The phase is repaired and retried twice. Head drift also refreshes the active-repo preflight and restarts from round 1, using the same budget (up to 3x per-repo wall time). A persistent failure remains visible in state.json and makes the coordinator exit nonzero."
+
+[operational_notes.queue_builder]
+step = "3. Queue-builder preview (does NOT write the artifact)"
+description = """
+Reads converged.json files and config/repo_review_feedback.json and computes a
+queue preview for the coordinator log only. Pure data assembly — no subprocess.
+As of #2272 the queue_builder is NOT a producer of approved-issue-queue.json:
+the final evaluator pass (step 4) is the SOLE writer of that artifact. This step
+previously wrote the file and the evaluator silently overwrote it with divergent
+approve/revise + meta-candidate + cycle-binding semantics, so what landed on disk
+depended on a race. The cron still does NOT auto-upload; the human reviews the
+packet and runs upload_repo_review_issues.py --apply.
+"""
+output = "none (preview counts logged to coordinator stdout)"
+if_failed = "Non-fatal. Logged to stderr; the evaluator still writes the queue in step 4."
+
+[operational_notes.scorecard_scan]
+step = "2b. Scorecard scan"
+description = """
+Runs immediately after per-repo rounds and before the queue-builder preview
+(step 3) and final evaluator pass (step 4).
+
+Scans configured repos for low-scoring OpenSSF Scorecard checks via the public
+API (published by Health 53). Findings are human-gated: they surface in the
+notify desktop reminder and only enter approved-issue-queue.json after explicit
+approval in config/repo_review_feedback.json (decisions.<repo>.scorecard).
+
+Same non-fatal pattern as backlog-scan — failures are logged but don't abort the
+cycle.
+"""
+output = "docs/reports/repo-review/scorecard-scan.json"
+log = "docs/reports/repo-review/logs/coordinator/scorecard-scan.log"
+expected_runtime = "~30 s per enabled repo (public API fetch)"
+if_failed = "Non-fatal. Logged to scorecard-scan.log. The desktop reminder omits the Scorecard section."
+config = "config/source_of_truth_docs.yml (scorecard section)"
+
+[operational_notes.final_evaluator]
+step = "4. Final evaluator pass (SOLE producer of approved-issue-queue.json)"
+description = """
+Second run of repo_review_evaluator.py. It refreshes the human-decision-packet.md
+and per-repo decision briefs from the converged.json outputs, and is the single
+producer of approved-issue-queue.json (evaluator.write_approved_issue_queue),
+applying the priority tiering and cycle-binding guards (#2272). Skips the GitNexus
+preflight (maps already refreshed by round-1 runner).
+"""
+output = "docs/reports/repo-review/human-decision-packet.md, docs/reports/repo-review/approved-issue-queue.json (+ .md)"
+if_failed = "Fatal. Publishable outputs are quarantined, a failure marker is written, and post-processing/notify do not run."
+
+[operational_notes.backlog_scan]
+step = "5. Backlog scan"
+description = """
+Scans all active repos for enhancement/feature issues that lack a priority:*
+label. The scan auto-labels eligible issues with priority:normal (or
+priority:low if the issue was created >90 days ago with no milestone).
+Umbrella/epic/blocked items are surfaced for human decision rather than
+auto-labeled. Without this safety net, manually-created enhancement issues
+with no priority label sit invisible indefinitely — the Inv-Man-Intake
+#25/#26/#27 case from 2026-05-07 confirmed the failure mode.
+
+Runs with --apply so labels are actually written during the cron. The
+notify step renders the auto-labeled and needs-human lists in the desktop
+reminder.
+"""
+output = "docs/reports/repo-review/backlog-scan.json"
+log = "docs/reports/repo-review/logs/coordinator/backlog-scan.log"
+expected_runtime = "~30 s across 9 repos (GitHub API rate-limited)"
+if_failed = "Non-fatal. Logged to backlog-scan.log. The desktop reminder omits the backlog section."
+
+[operational_notes.docs_drift_scan]
+step = "5b. Docs-drift scan"
+description = """
+Runs immediately after step 5 (backlog-scan) and before step 6 (notify).
+
+Scans source-of-truth operational docs (README.md, AGENTS.md, CLAUDE.md,
+docs/ops/*, docs/ci/*, docs/keepalive/*, etc.) for drift against the current
+implementation. The doc list per repo is defined in
+config/source_of_truth_docs.yml.
+
+For each (repo, doc) pair the scanner spawns a focused claude invocation that
+reads the doc plus the relevant implementation files (verified via rg queries)
+and classifies each load-bearing claim as:
+  stale          — was true once; no longer reflects current implementation.
+  contradictory  — disagrees with another source-of-truth doc or implementation.
+  accurate-no-drift — verified against current implementation.
+
+GitNexus integration is graceful: when .gitnexus/meta.json is missing or
+marked stale the scanner instructs claude to skip behavioral call-graph checks
+(logged at INFO: "skipping behavioral check") and rely on rg for existence
+checks only. This is not a failure — it is recorded per-doc.
+
+The scan is sequential and the coordinator sizes its outer timeout from the
+number of configured documents selected by the current repo set. The scanner
+writes to an in-progress path; the coordinator publishes it atomically only
+when the subprocess succeeds, every configured document is represented, and
+total_errors is zero. Timeout, missing config, missing roots/docs, malformed
+output, or per-doc tool errors write repo-review-run-failure.json, quarantine
+all publishable outputs, and stop before notify.
+
+The 2026-05-13 cycle confirmed the need: three drift instances were found
+ad-hoc (README.md model versions stale, docs/ci/WORKFLOWS.md autofix
+self-contradiction, docs/ops/REPO_REVIEW_PROCESS.md pre-Phase-4 entry
+point). Without a recurring scan these accumulate undetected.
+
+The notify step renders a "Doc drift detected" section in the desktop
+reminder, grouped by repo, with one bundled gh issue create snippet per
+affected repo (NOT one per doc).
+"""
+output = "docs/reports/repo-review/docs-drift-scan.json"
+log = "docs/reports/repo-review/logs/coordinator/docs-drift-scan.log"
+expected_runtime = "Sequential LLM calls; outer timeout = selected configured docs * 600s + 900s, minimum 1800s"
+if_failed = "Fatal. The failure marker and quarantined outputs block notification/publication until a full successful rerun."
+config = "config/source_of_truth_docs.yml"
+
+[operational_notes.notify]
+step = "6. Notify"
+description = """
+Surfaces the cycle outcome to the human reviewer via:
+  a. macOS osascript notification: one-line summary, lands in Notification
+     Center.
+  b. Desktop file at ~/Desktop/REPO-REVIEW-ACTION-NEEDED.md: persistent
+     until the human deletes it. Includes upload queue, backlog-scan results,
+     doc-drift results, and Scorecard approval snippets. The human reviews this
+     file and runs upload_repo_review_issues.py --apply for approved issues.
+"""
+output = "~/Desktop/REPO-REVIEW-ACTION-NEEDED.md"
+log = "docs/reports/repo-review/logs/coordinator/notify.log"
+if_failed = "Non-fatal. Logged to notify.log. The desktop file may be absent or stale."

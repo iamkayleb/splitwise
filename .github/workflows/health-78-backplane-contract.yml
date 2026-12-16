@@ -1,0 +1,198 @@
+# Backplane Contract Integrity - validates the run-contract/v1 contract set
+#
+# Workflows-internal gate (NOT a consumer workflow). Runs on PRs that touch the
+# contract, schemas, registry, validator, or fixtures and asserts:
+#   1. the three schemas are valid JSON Schema (draft 2020-12) and load;
+#   2. config/backplane_participants.json validates against its meta-schema shape
+#      (every participant has the required keys; contract_version is known;
+#      excluded repos carry a reason; LMS is a candidate consumer, not active);
+#   3. the bundled valid fixtures pass the validator and each invalid fixture
+#      fails it (the validator self-test / self-smoke).
+#
+# Modeled on health-70-validate-sync-manifest.yml (validate -> upload -> comment).
+
+name: Backplane Contract Integrity
+
+on:
+  pull_request:
+    paths:
+      - 'docs/contracts/run-contract-v1.md'
+      - 'docs/contracts/research-backplane-contract.md'
+      - 'docs/contracts/identity-map-conventions.md'
+      - 'docs/contracts/document-identity-conventions.md'
+      - 'docs/contracts/schemas/**'
+      - 'config/backplane_participants.json'
+      - 'scripts/validate_run_contract.py'
+      - 'scripts/validate_backplane_registry.py'
+      - 'tests/fixtures/backplane/**'
+      - 'tests/contracts/**'
+      - 'tests/test_backplane_registry.py'
+      - 'docs/reports/backplane_registry_status.md'
+      - '.github/workflows/health-78-backplane-contract.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'docs/contracts/schemas/**'
+      - 'config/backplane_participants.json'
+      - 'scripts/validate_run_contract.py'
+      - 'scripts/validate_backplane_registry.py'
+      - 'docs/reports/backplane_registry_status.md'
+      - 'tests/fixtures/backplane/**'
+  # Weekly warning-only freshness surfacing (mirrors the langsmith contract's
+  # scheduled path). Reference-run staleness is a ::warning:: here, not a failure,
+  # so an aged reference baseline is visible on cadence without wedging CI. Use the
+  # manual dispatch (enforce_freshness=true) for a deliberate freshness gate.
+  schedule:
+    - cron: '43 6 * * 1'
+  workflow_dispatch:
+    inputs:
+      enforce_freshness:
+        description: 'Fail the run on reference-run staleness (default: warning-only)'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  contract-integrity:
+    name: Validate backplane contract integrity
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup API client
+        uses: ./.github/actions/setup-api-client
+        with:
+          # named inputs, not the whole secrets context (see #3185)
+          github_token: ${{ github.token }}
+          service_bot_pat: ${{ secrets.SERVICE_BOT_PAT }}
+          actions_bot_pat: ${{ secrets.ACTIONS_BOT_PAT }}
+          owner_pr_pat: ${{ secrets.OWNER_PR_PAT }}
+          agents_automation_pat: ${{ secrets.AGENTS_AUTOMATION_PAT }}
+          workflows_app_id: ${{ secrets.WORKFLOWS_APP_ID }}
+          workflows_app_private_key: ${{ secrets.WORKFLOWS_APP_PRIVATE_KEY }}
+          keepalive_app_id: ${{ secrets.KEEPALIVE_APP_ID }}
+          keepalive_app_private_key: ${{ secrets.KEEPALIVE_APP_PRIVATE_KEY }}
+          gh_app_id: ${{ secrets.GH_APP_ID }}
+          gh_app_private_key: ${{ secrets.GH_APP_PRIVATE_KEY }}
+          app_1_id: ${{ secrets.APP_1_ID }}
+          app_1_private_key: ${{ secrets.APP_1_PRIVATE_KEY }}
+          app_2_id: ${{ secrets.APP_2_ID }}
+          app_2_private_key: ${{ secrets.APP_2_PRIVATE_KEY }}
+
+      - name: Setup Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.14'
+
+      - name: Install dependencies
+        run: pip install jsonschema rfc3339-validator rfc3986-validator pytest PyYAML
+
+      - name: Validator self-smoke (schemas load + fixtures behave)
+        run: |
+          mkdir -p artifacts/backplane-contract
+          python scripts/validate_run_contract.py \
+            --self-smoke \
+            --registry config/backplane_participants.json \
+            --schema-dir docs/contracts/schemas \
+            --repo stranske/Workflows \
+            tests/fixtures/backplane/valid_run.json \
+            | tee artifacts/backplane-contract/self-smoke.txt
+
+      - name: Registry lifecycle and evidence validation
+        # Structural defects always fail. Reference-run staleness is warning-only
+        # (surfaced as a ::warning:: annotation) unless a manual dispatch opts into
+        # enforcement, so an expired freshness window never wedges the fleet.
+        env:
+          ENFORCE_FRESHNESS: ${{ github.event.inputs.enforce_freshness == 'true' }}
+        run: |
+          set -o pipefail
+          enforce_flag=""
+          if [ "${ENFORCE_FRESHNESS}" = "true" ]; then
+            enforce_flag="--enforce-freshness"
+          fi
+          python scripts/validate_backplane_registry.py --json ${enforce_flag} \
+            | tee artifacts/backplane-contract/registry-status.json
+
+      - name: Registry status markdown freshness
+        run: |
+          python scripts/validate_backplane_registry.py \
+            --check-status docs/reports/backplane_registry_status.md
+
+      - name: Documented invalid-fixture smoke (must exit 1)
+        run: |
+          set +e
+          python scripts/validate_run_contract.py \
+            tests/fixtures/backplane/missing_cost.json \
+            --registry config/backplane_participants.json \
+            --schema-dir docs/contracts/schemas \
+            --repo stranske/Pension-Data
+          rc=$?
+          set -e
+          if [ "$rc" -ne 1 ]; then
+            echo "Expected exit 1 for missing_cost.json, got $rc" >&2
+            exit 1
+          fi
+          echo "OK: invalid fixture missing_cost.json exited 1 as required."
+
+      - name: Contract test suite
+        run: |
+          python -m pytest tests/contracts/ -q \
+            | tee artifacts/backplane-contract/pytest.txt
+
+      - name: Upload contract integrity report
+        if: ${{ always() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          retention-days: 30
+          name: backplane-contract-integrity
+          path: artifacts/backplane-contract/
+          if-no-files-found: warn
+
+      - name: Comment on PR
+        if: failure() && github.event_name == 'pull_request'
+        uses: actions/github-script@v9
+        with:
+          script: |
+            const fs = require('fs');
+            const retryHelperPath = './.github/scripts/github-api-with-retry.js';
+            const defaultHelpers = {
+              withRetry: (fn) => fn(),
+              paginateWithRetry: (githubInstance, method, params) => {
+                return githubInstance.paginate(method, params);
+              },
+            };
+            const retryHelpers = fs.existsSync(retryHelperPath)
+              ? require(retryHelperPath)
+              : defaultHelpers;
+            const { withRetry } = retryHelpers;
+            const body = [
+              '## Backplane Contract Integrity Failed',
+              '',
+              'A change to the `run-contract/v1` contract set (schemas, registry,',
+              'validator, or fixtures) failed the Workflows-internal integrity gate.',
+              '',
+              'Check that:',
+              '- the three schemas load as valid draft 2020-12 JSON Schema,',
+              '- `config/backplane_participants.json` keeps the required shape',
+              '  (role/status/contract_version; excluded repos carry a reason),',
+              '- the valid fixtures still pass and the invalid fixtures still fail.',
+              '',
+              'See `docs/contracts/research-backplane-contract.md`.',
+            ].join('\n');
+            const createComment = () => {
+              return github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.issue.number,
+                body,
+              });
+            };
+            await withRetry(createComment);

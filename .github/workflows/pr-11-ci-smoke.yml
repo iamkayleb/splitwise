@@ -1,0 +1,111 @@
+name: PR 11 - Minimal invariant CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-ci-smoke-${{ github.repository }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  smoke:
+    name: YAML syntax + script imports
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1  # Shallow clone for faster checkout
+
+      - name: Load shared Python runtime
+        shell: bash
+        run: |
+          source .github/workflows/ci-python-versions.env
+          echo "CI_PYTHON_VERSION=${CI_PYTHON_VERSION}" >> "$GITHUB_ENV"
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: ${{ env.CI_PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install minimal dependencies
+        run: |
+          pip install pyyaml
+
+      - name: Validate workflow YAML syntax
+        run: |
+          python - <<'PY'
+          import yaml
+          from pathlib import Path
+
+          errors = []
+          for f in Path('.github/workflows').glob('*.yml'):
+              try:
+                  yaml.safe_load(f.read_text())
+                  print(f"✓ {f.name}")
+              except yaml.YAMLError as e:
+                  errors.append(f'{f}: {e}')
+                  print(f"✗ {f.name}: {e}")
+
+          if errors:
+              raise SystemExit(f"Found {len(errors)} YAML syntax errors")
+          print(f"\nAll workflow files valid")
+          PY
+
+      - name: Sanity check script imports
+        run: |
+          python - <<'PY'
+          import importlib.util
+          from pathlib import Path
+
+          scripts_dir = Path('scripts')
+          errors = []
+          for script in scripts_dir.glob('*.py'):
+              if script.name.startswith('_'):
+                  continue
+              try:
+                  spec = importlib.util.spec_from_file_location(script.stem, script)
+                  if spec and spec.loader:
+                      module = importlib.util.module_from_spec(spec)
+                      # Don't actually execute, just check syntax
+                      compile(script.read_text(), script, 'exec')
+                      print(f"✓ {script.name}")
+              except SyntaxError as e:
+                  errors.append(f'{script}: {e}')
+                  print(f"✗ {script.name}: {e}")
+
+          if errors:
+              raise SystemExit(f"Found {len(errors)} syntax errors in scripts")
+          print(f"\nAll scripts have valid syntax")
+          PY
+
+      - name: Report PR source context
+        run: |
+          node .github/scripts/pr_source_context_report.js \
+            --output-json pr-source-context.json \
+            --output-md pr-source-context.md
+          if [ -f pr-source-context.md ]; then
+            cat pr-source-context.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload PR source context report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          retention-days: 30
+          name: pr-source-context
+          path: |
+            pr-source-context.json
+            pr-source-context.md
+          if-no-files-found: warn

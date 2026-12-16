@@ -1,0 +1,1769 @@
+name: Reusable Claude Run
+
+on:
+  workflow_call:
+    inputs:
+      skip:
+        description: 'If true, skip execution entirely. Used for conditional calls.'
+        required: false
+        default: false
+        type: boolean
+      prompt_file:
+        description: 'Path to the prompt file that Claude should read.'
+        required: true
+        type: string
+      mode:
+        description: 'Claude mode for logging purposes (keepalive | autofix | verifier).'
+        required: false
+        default: keepalive
+        type: string
+      pr_number:
+        description: 'Optional pull request number (used for logging or comments by callers).'
+        required: false
+        default: ''
+        type: string
+      pr_ref:
+        description: 'The branch/ref to checkout and push to (e.g., refs/heads/feature-branch).'
+        required: false
+        default: ''
+        type: string
+      base_ref:
+        description: 'Optional base branch/ref for conflict surfacing (e.g., main).'
+        required: false
+        default: ''
+        type: string
+      workflows_ref:
+        description: 'The ref of the Workflows repo to checkout for scripts. Defaults to main.'
+        required: false
+        default: 'main'
+        type: string
+      max_runtime_minutes:
+        description: 'Upper bound for the job runtime in minutes.'
+        required: false
+        default: 45
+        type: number
+      sandbox:
+        description: >-
+          Sandbox mode placeholder (kept for compatibility with Codex runner callers).
+        required: false
+        default: workspace-write
+        type: string
+      safety_strategy:
+        description: >-
+          Safety strategy placeholder (kept for compatibility with Codex runner callers).
+        required: false
+        default: drop-sudo
+        type: string
+      skip_permissions:
+        description: >-
+          Pass --dangerously-skip-permissions to Claude CLI so it can write files
+          without interactive approval. Set to false to run in read-only / review mode.
+        required: false
+        default: true
+        type: boolean
+      claude_cli_package:
+        description: 'Optional npm package to install if claude CLI is not already present.'
+        required: false
+        default: '@anthropic-ai/claude-code'
+        type: string
+      claude_cli_version:
+        description: 'Pinned npm CLI version (empty uses the default release).'
+        required: false
+        default: '2.1.302'
+        type: string
+      claude_args:
+        description: 'Optional additional Claude CLI arguments (string).'
+        required: false
+        default: ''
+        type: string
+      work_kind:
+        description: >-
+          Kind of work for the shared model table (.github/agents/model-table.json):
+          extract | routine | coordinate | implement | hard | hardest. Empty infers it
+          from mode (autofix -> routine, otherwise implement).
+        required: false
+        default: ''
+        type: string
+      appendix:
+        description: 'Optional context appended to the prompt passed to Claude.'
+        required: false
+        default: ''
+        type: string
+      iteration:
+        description: 'Current iteration number (for tracking in completion comments).'
+        required: false
+        default: ''
+        type: string
+      environment:
+        description: 'GitHub environment to run in (agent-standard or agent-high-privilege).'
+        required: false
+        default: 'agent-standard'
+        type: string
+      capability_id:
+        description: 'Optional existing capability ID for bounded outcome evidence.'
+        required: false
+        default: ''
+        type: string
+      effect_fingerprint:
+        description: 'Optional lowercase sha256 fingerprint of the bounded effect.'
+        required: false
+        default: ''
+        type: string
+      evidence_artifact_ref:
+        description: 'Optional durable logical reference to supporting evidence.'
+        required: false
+        default: ''
+        type: string
+      supervision_mode:
+        description: >-
+          Optional supervision mode (shadow, human-reviewed,
+          human-on-exception, unattended).
+        required: false
+        default: ''
+        type: string
+      capability_evidence_status:
+        description: 'Optional evidence status (accepted, rejected, not-evaluated).'
+        required: false
+        default: ''
+        type: string
+      terminal_disposition:
+        description: >-
+          Optional terminal disposition (success, failure, no-change, blocked,
+          cancelled).
+        required: false
+        default: ''
+        type: string
+    secrets:
+      CLAUDE_AUTH_JSON:
+        description: >-
+          JSON contents for Claude CLI auth (written to ~/.claude/.credentials.json
+          and ~/.config/claude-code/auth.json).
+        required: false
+      CLAUDE_CODE_OAUTH_TOKEN:
+        description: >-
+          Long-lived OAuth token from `claude setup-token` (valid ~1 year).
+          Preferred over CLAUDE_AUTH_JSON because it does not expire quickly.
+          Set via env var so the CLI picks it up automatically.
+        required: false
+      WORKFLOWS_APP_ID:
+        required: false
+      WORKFLOWS_APP_PRIVATE_KEY:
+        required: false
+    outputs:
+      final-message:
+        description: 'Full Claude output message (base64 encoded)'
+        value: ${{ jobs.claude.outputs.final-message }}
+      final-message-summary:
+        description: 'First 500 chars of Claude output (safe for PR comments)'
+        value: ${{ jobs.claude.outputs.final-message-summary }}
+      error-summary:
+        description: >-
+          Failure summary message (prefers Claude output, falls back to preflight errors)
+        value: ${{ jobs.claude.outputs.error-summary }}
+      exit-code:
+        description: 'Claude CLI exit code (0=success)'
+        value: ${{ jobs.claude.outputs.exit-code }}
+      requested-model:
+        description: 'Model the runner asked the Claude CLI for (empty when unpinned)'
+        value: ${{ jobs.claude.outputs.requested-model }}
+      reported-model:
+        description: 'Model the Claude CLI recorded it ran on (empty when undeterminable)'
+        value: ${{ jobs.claude.outputs.reported-model }}
+      changes-made:
+        description: 'Whether Claude made file changes (true/false)'
+        value: ${{ jobs.claude.outputs.changes-made }}
+      commit-sha:
+        description: 'SHA of the commit if changes were pushed'
+        value: ${{ jobs.claude.outputs.commit-sha }}
+      files-changed:
+        description: 'Number of files changed by Claude'
+        value: ${{ jobs.claude.outputs.files-changed }}
+      agent-execution-started:
+        description: 'Whether the Run Claude step started'
+        value: ${{ jobs.claude.outputs.agent-execution-started }}
+      capability-id:
+        description: 'Validated existing capability identifier; empty when evidence is absent.'
+        value: ${{ jobs.claude.outputs.capability-id }}
+      effect-fingerprint:
+        description: 'Validated lowercase sha256 fingerprint of the bounded effect.'
+        value: ${{ jobs.claude.outputs.effect-fingerprint }}
+      evidence-artifact-ref:
+        description: 'Validated durable logical reference to supporting evidence.'
+        value: ${{ jobs.claude.outputs.evidence-artifact-ref }}
+      supervision-mode:
+        description: 'Validated supervision mode for this result.'
+        value: ${{ jobs.claude.outputs.supervision-mode }}
+      capability-evidence-status:
+        description: 'Validated capability evidence status.'
+        value: ${{ jobs.claude.outputs.capability-evidence-status }}
+      terminal-disposition:
+        description: 'Validated terminal disposition for the result.'
+        value: ${{ jobs.claude.outputs.terminal-disposition }}
+      llm-analysis-run:
+        description: 'Whether LLM analysis was performed'
+        value: ${{ jobs.claude.outputs.llm-analysis-run }}
+      llm-provider:
+        description: 'LLM provider used for analysis (placeholder for compatibility)'
+        value: ${{ jobs.claude.outputs.llm-provider }}
+      llm-model:
+        description: 'Specific model used for analysis (placeholder for compatibility)'
+        value: ${{ jobs.claude.outputs.llm-model }}
+      llm-confidence:
+        description: 'Confidence level of LLM analysis (placeholder for compatibility)'
+        value: ${{ jobs.claude.outputs.llm-confidence }}
+      llm-completed-tasks:
+        description: 'JSON array of completed task descriptions (placeholder for compatibility)'
+        value: ${{ jobs.claude.outputs.llm-completed-tasks }}
+      llm-has-completions:
+        description: 'Whether any task completions were detected (placeholder for compatibility)'
+        value: ${{ jobs.claude.outputs.llm-has-completions }}
+      error-category:
+        description: 'Error category (transient/auth/resource/logic/unknown)'
+        value: ${{ jobs.claude.outputs.error-category }}
+      error-type:
+        description: 'Error type (claude/infrastructure/auth/unknown)'
+        value: ${{ jobs.claude.outputs.error-type }}
+      error-recovery:
+        description: 'Suggested recovery action'
+        value: ${{ jobs.claude.outputs.error-recovery }}
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: write
+  models: read
+
+concurrency:
+  group: claude-${{ inputs.mode }}-${{ inputs.pr_number || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  claude:
+    name: Claude (${{ inputs.mode }})
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    timeout-minutes: ${{ inputs.max_runtime_minutes }}
+    if: ${{ !inputs.skip }}
+    outputs:
+      final-message: ${{ steps.run_claude.outputs.final-message }}
+      final-message-summary: ${{ steps.run_claude.outputs.final-message-summary }}
+      exit-code: ${{ steps.run_claude.outputs.exit-code }}
+      requested-model: ${{ steps.run_claude.outputs.requested-model }}
+      reported-model: ${{ steps.reported_model.outputs.reported-model }}
+      changes-made: ${{ steps.commit.outputs.changes-made }}
+      commit-sha: ${{ steps.commit.outputs.commit-sha }}
+      files-changed: ${{ steps.commit.outputs.files-changed }}
+      agent-execution-started: ${{ steps.run_claude.outputs.agent-execution-started }}
+      capability-id: ${{ steps.capability_evidence.outputs.capability-id }}
+      effect-fingerprint: ${{ steps.capability_evidence.outputs.effect-fingerprint }}
+      evidence-artifact-ref: ${{ steps.capability_evidence.outputs.evidence-artifact-ref }}
+      supervision-mode: ${{ steps.capability_evidence.outputs.supervision-mode }}
+      capability-evidence-status: >-
+        ${{ steps.capability_evidence.outputs.capability-evidence-status }}
+      terminal-disposition: ${{ steps.capability_evidence.outputs.terminal-disposition }}
+      error-summary: ${{ steps.run_claude.outputs.error-summary }}
+      llm-analysis-run: ${{ steps.compat.outputs.llm-analysis-run }}
+      llm-provider: ${{ steps.compat.outputs.llm-provider }}
+      llm-model: ${{ steps.compat.outputs.llm-model }}
+      llm-confidence: ${{ steps.compat.outputs.llm-confidence }}
+      llm-completed-tasks: ${{ steps.compat.outputs.llm-completed-tasks }}
+      llm-has-completions: ${{ steps.compat.outputs.llm-has-completions }}
+      error-category: ${{ steps.classify_failure.outputs.error_category }}
+      error-type: ${{ steps.classify_failure.outputs.error_type }}
+      error-recovery: ${{ steps.classify_failure.outputs.error_recovery }}
+    env:
+      CLAUDE_CLI_VERSION: ${{ inputs.claude_cli_version || '2.1.302' }}
+      CLAUDE_CLI_PACKAGE: ${{ inputs.claude_cli_package }}
+    steps:
+      # Shared agent-agnostic setup (auth-token selection / Node.js / API client /
+      # Workflows scripts checkout) lives in
+      # the agent-run-base composite so it is maintained once for both runners
+      # (issue #2341). The target checkout must happen first so it cannot erase
+      # the nested local action directory that the runner needs during post-job cleanup.
+      - name: Mint Workflows bootstrap app token
+        id: bootstrap_app_token
+        continue-on-error: true
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ secrets.WORKFLOWS_APP_ID || '0' }}
+          private-key: ${{ secrets.WORKFLOWS_APP_PRIVATE_KEY || 'dummy' }}
+
+      - name: Checkout target repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          ref: ${{ inputs.pr_ref || github.ref }}
+          token: ${{ steps.bootstrap_app_token.outputs.token || github.token }}
+          persist-credentials: false
+          clean: false
+
+      - name: Checkout Workflows run-base action
+        uses: actions/checkout@v7
+        with:
+          repository: iamkayleb/Workflows
+          ref: ${{ inputs.workflows_ref }}
+          path: .workflows-actions
+          sparse-checkout: |
+            .github/actions/agent-run-base
+          sparse-checkout-cone-mode: false
+          token: ${{ steps.bootstrap_app_token.outputs.token || github.token }}
+          persist-credentials: false
+
+      # Cache installed modules, not npm's download cache; setup-api-client
+      # still validates/restores its dependency and token-export contract.
+      - name: Cache workspace Octokit dependencies
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: .github/scripts/node_modules
+          key: >-
+            ${{ runner.os }}-${{ runner.arch }}-node24-workspace-octokit-${{ hashFiles('.github/scripts/package-lock.json', '.github/actions/setup-api-client/action.yml') }}
+
+      - name: Agent run base setup
+        id: run_base
+        uses: ./.workflows-actions/.github/actions/agent-run-base
+        with:
+          checkout_ref: ${{ inputs.pr_ref || github.ref }}
+          workflows_app_id: ${{ secrets.WORKFLOWS_APP_ID }}
+          workflows_app_private_key: ${{ secrets.WORKFLOWS_APP_PRIVATE_KEY }}
+          workflows_ref: ${{ inputs.workflows_ref }}
+          # named inputs, not the whole secrets context (see #3185)
+          github_token: ${{ github.token }}
+          runner_mode: ${{ inputs.mode }}
+          runner_pr_number: ${{ inputs.pr_number }}
+          mode_env_name: CLAUDE_MODE
+          pr_number_env_name: CLAUDE_PR_NUMBER
+          target_checkout_ready: true
+
+      # Ensure Workflows deps BEFORE calling setup-api-client for .workflows-lib.
+      # setup-api-client invokes create_vendor_aliases.js + npm and will fail
+      # with ENOENT exit 254 if it runs first against a blobless-clone ghost dir.
+      - name: Cache Workflows Octokit dependencies
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: '.workflows-lib/.github/scripts/node_modules'
+          key: >-
+            ${{ runner.os }}-${{ runner.arch }}-node24-workflows-octokit-${{ hashFiles('.workflows-lib/.github/scripts/package-lock.json', '.workflows-lib/.github/actions/setup-api-client/action.yml') }}
+
+      - name: Ensure Workflows script deps
+        run: |
+          set -euo pipefail
+          # Check for @octokit/rest specifically rather than just directory existence.
+          # With --filter=blob:none, git writes tree entries (so the directory appears)
+          # but may not materialize file blobs — leaving node_modules/minimatch/ empty.
+          # create_vendor_aliases.js then copies that empty dir, minimatch/package.json
+          # is absent, and npm exits 254 with ENOENT. Checking for @octokit/rest avoids
+          # treating a blobless-clone ghost directory as a fully-installed vendor tree.
+          if [ ! -d ".workflows-lib/.github/scripts/node_modules/@octokit/rest" ]; then
+            # Remove any empty/partial dir so we can either symlink or reinstall cleanly.
+            rm -rf ".workflows-lib/.github/scripts/node_modules"
+            if [ ! -d ".github/scripts/node_modules" ]; then
+              mkdir -p ".github/scripts"
+              echo "Installing fallback @octokit deps for workspace scripts..."
+              pushd ".github/scripts" >/dev/null
+              npm install --no-save --location=project \
+                @octokit/rest@20.0.2 \
+                @octokit/plugin-retry@6.0.1 \
+                @octokit/plugin-paginate-rest@9.1.5 \
+                @octokit/auth-app@6.0.3
+              popd >/dev/null
+            fi
+            if [ -d ".github/scripts/node_modules" ]; then
+              mkdir -p ".workflows-lib/.github/scripts"
+              ln -s "${GITHUB_WORKSPACE}/.github/scripts/node_modules" \
+                ".workflows-lib/.github/scripts/node_modules"
+            else
+              mkdir -p ".workflows-lib/.github/scripts"
+              echo "Installing fallback @octokit deps for .workflows-lib..."
+              pushd ".workflows-lib/.github/scripts" >/dev/null
+              npm install --no-save --location=project \
+                @octokit/rest@20.0.2 \
+                @octokit/plugin-retry@6.0.1 \
+                @octokit/plugin-paginate-rest@9.1.5 \
+                @octokit/auth-app@6.0.3
+              popd >/dev/null
+            fi
+            if [ ! -d ".workflows-lib/.github/scripts/node_modules" ] && \
+              command -v npm >/dev/null 2>&1; then
+              global_root=$(npm root -g || true)
+              if [ -n "$global_root" ] && [ -d "$global_root/@octokit" ]; then
+                ln -s "$global_root" ".workflows-lib/.github/scripts/node_modules"
+              fi
+            fi
+          fi
+
+          if [ ! -d ".workflows-lib/.github/scripts/node_modules" ] && \
+            command -v npm >/dev/null 2>&1; then
+            echo "Retrying @octokit install with npm init in .workflows-lib/.github/scripts..."
+            mkdir -p ".workflows-lib/.github/scripts"
+            pushd ".workflows-lib/.github/scripts" >/dev/null
+            if [ ! -f package.json ]; then
+              npm init -y >/dev/null
+            fi
+            npm install --no-save --location=project \
+              @octokit/rest@20.0.2 \
+              @octokit/plugin-retry@6.0.1 \
+              @octokit/plugin-paginate-rest@9.1.5 \
+              @octokit/auth-app@6.0.3 || \
+            npm install --no-save --legacy-peer-deps --location=project \
+              @octokit/rest@20.0.2 \
+              @octokit/plugin-retry@6.0.1 \
+              @octokit/plugin-paginate-rest@9.1.5 \
+              @octokit/auth-app@6.0.3
+            popd >/dev/null
+          fi
+
+      - name: Setup Workflows API client
+        uses: ./.github/actions/setup-api-client
+        with:
+          # named inputs, not the whole secrets context (see #3185)
+          github_token: ${{ github.token }}
+          workflows_app_id: ${{ secrets.WORKFLOWS_APP_ID }}
+          workflows_app_private_key: ${{ secrets.WORKFLOWS_APP_PRIVATE_KEY }}
+          install_dir: ${{ github.workspace }}/.workflows-lib/.github/scripts
+
+      - name: Validate workflows tooling
+        run: |
+          set -euo pipefail
+          fail_on_missing=true
+          if [ "${CLAUDE_MODE:-}" = "e2e-test" ]; then
+            fail_on_missing=false
+          fi
+          if [ ! -d ".workflows-lib" ]; then
+            echo "::error::.workflows-lib checkout missing; Workflows scripts unavailable."
+            if [ "$fail_on_missing" = "true" ]; then
+              exit 1
+            fi
+          fi
+          if [ ! -d ".workflows-lib/.github/scripts/node_modules" ]; then
+            echo "::error::Missing .workflows-lib/.github/scripts/node_modules"
+            echo "::error::API client deps not installed."
+            if [ "$fail_on_missing" = "true" ]; then
+              exit 1
+            fi
+          fi
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.14'
+          cache: pip
+          cache-dependency-path: |
+            pyproject.toml
+            requirements*.txt
+
+      - name: Install Python dependencies
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip
+          if [ -f requirements.txt ]; then
+            python -m pip install -r requirements.txt
+          else
+            echo "requirements.txt not found; skipping base requirements install."
+          fi
+
+          if [ -f requirements-dev.txt ]; then
+            python -m pip install -r requirements-dev.txt
+          else
+            echo "requirements-dev.txt not found; skipping dev requirements file."
+          fi
+
+          if [ -f tools/requirements.txt ]; then
+            python -m pip install -r tools/requirements.txt
+          else
+            echo "tools/requirements.txt not found; skipping tools requirements."
+          fi
+
+          if [ -f scripts/requirements.txt ]; then
+            python -m pip install -r scripts/requirements.txt
+          else
+            echo "scripts/requirements.txt not found; skipping scripts requirements."
+          fi
+
+          # GATED ON A DECLARED DISTRIBUTION, not on the file's presence. `[ -f pyproject.toml ]`
+          # is true for a repo that uses pyproject.toml purely as TOOL CONFIG (ruff/mypy/pytest
+          # settings, no `[project]`, no build backend) -- a shape this fleet actively supports and
+          # `reusable-10-ci-python.yml` already guards for with the same helper below. On such a
+          # repo `pip install -e .` does not fail loudly; setuptools runs a legacy build and emits
+          # `UNKNOWN.egg-info/` beside the sources, so CI believes it installed the project and has
+          # in fact installed something anonymous. Observed on stranske/Orchestrator 2026-08-24,
+          # where the agent run's own `git add -A` then COMMITTED all four generated files to the
+          # PR. Two costs, one silent: wasted install time on every agent run, and build debris in
+          # the working tree of a job that stages whatever it finds.
+          pyproject_declares_distribution() {
+            [ -f pyproject.toml ] || return 1
+            grep -Eq \
+              '^[[:space:]]*\[[[:space:]]*(project|build-system|tool\.poetry)[[:space:]]*\]' \
+              pyproject.toml
+          }
+
+          if pyproject_declares_distribution || [ -f setup.cfg ] || [ -f setup.py ]; then
+            python -m pip install -e ".[dev]" || python -m pip install -e .
+          elif [ -f pyproject.toml ]; then
+            echo "pyproject.toml present but declares no distribution ([project]/[build-system]/" \
+                 "[tool.poetry]) and no setup.py/setup.cfg; skipping editable install."
+          fi
+
+      - name: Install Workflows repo LLM dependencies
+        run: |
+          if [ -f .workflows-lib/tools/requirements.txt ]; then
+            echo "Installing LLM analysis dependencies..."
+            python -m pip install -r .workflows-lib/tools/requirements.txt || {
+              echo "::notice::LLM dependencies not installed, will fall back to regex analysis"
+            }
+          fi
+
+      - name: Validate optional capability effect evidence
+        id: capability_evidence
+        env:
+          CAPABILITY_ID: ${{ inputs.capability_id }}
+          EFFECT_FINGERPRINT: ${{ inputs.effect_fingerprint }}
+          EVIDENCE_ARTIFACT_REF: ${{ inputs.evidence_artifact_ref }}
+          SUPERVISION_MODE: ${{ inputs.supervision_mode }}
+          CAPABILITY_EVIDENCE_STATUS: ${{ inputs.capability_evidence_status }}
+          TERMINAL_DISPOSITION: ${{ inputs.terminal_disposition }}
+        run: |
+          PYTHONPATH="${GITHUB_WORKSPACE}/.workflows-lib:${GITHUB_WORKSPACE}" \
+            python -m scripts.runner_lib normalize-evidence \
+              --capability-id "${CAPABILITY_ID}" \
+              --effect-fingerprint "${EFFECT_FINGERPRINT}" \
+              --evidence-artifact-ref "${EVIDENCE_ARTIFACT_REF}" \
+              --supervision-mode "${SUPERVISION_MODE}" \
+              --capability-evidence-status "${CAPABILITY_EVIDENCE_STATUS}" \
+              --terminal-disposition "${TERMINAL_DISPOSITION}"
+
+      - name: Validate prompt template integrity
+        id: guard
+        if: ${{ inputs.mode != 'e2e-test' }}
+        env:
+          BASE_PROMPT: ${{ inputs.prompt_file }}
+        run: |
+          set -euo pipefail
+          if [ -f ".github/scripts/prompt_integrity_guard.js" ]; then
+            echo "Checking prompt template for embedded task content..."
+            node .github/scripts/prompt_integrity_guard.js "${BASE_PROMPT}" || {
+              error_msg="Prompt template integrity check failed. "
+              error_msg+="The base prompt contains embedded task content "
+              error_msg+="that should be removed."
+              echo "CLAUDE_PREFLIGHT_ERROR=${error_msg}" >> "$GITHUB_ENV"
+              echo "CLAUDE_PREFLIGHT_STAGE=prompt-integrity" >> "$GITHUB_ENV"
+              echo "::error::Prompt template integrity check failed. See output above."
+              echo "::error::The base prompt contains embedded task content that should be removed."
+              exit 1
+            }
+          else
+            echo "Guard script not found, skipping integrity check"
+          fi
+
+      - name: Download task appendix artifact
+        id: download_appendix
+        if: inputs.mode == 'keepalive' && inputs.pr_number != ''
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: keepalive-task-appendix-${{ inputs.pr_number }}
+          path: /tmp/keepalive-artifacts
+
+      - name: Validate and materialize reference packs
+        id: reference_packs
+        uses: ./.workflows-lib/.github/actions/agent-reference-packs
+        with:
+          checkout_token: ${{ steps.run_base.outputs.checkout_token }}
+
+      - name: Assemble prompt
+        id: prompt
+        env:
+          BASE_PROMPT: ${{ inputs.prompt_file }}
+          APPENDIX: ${{ inputs.appendix }}
+          PR_NUMBER: ${{ inputs.pr_number }}
+          MODE: ${{ inputs.mode }}
+        run: |
+          set -euo pipefail
+          PYTHONPATH="${GITHUB_WORKSPACE}/.workflows-lib:${GITHUB_WORKSPACE}" \
+            python -m scripts.runner_lib assemble-prompt \
+              --provider claude \
+              --base-prompt "$BASE_PROMPT" \
+              --appendix "$APPENDIX" \
+              --mode "$MODE" \
+              --pr-number "$PR_NUMBER" \
+              --task-appendix-file /tmp/keepalive-artifacts/task-appendix.txt
+
+      # Keep workspace shape identical to Codex runner so git status noise doesn't
+      # confuse the agent or produce merge conflicts when multiple PRs run.
+      - name: Clean workspace for Claude
+        id: clean_workspace
+        env:
+          PR_NUM: ${{ inputs.pr_number }}
+        run: |
+          set -euo pipefail
+          echo "Cleaning workspace to ensure clean git state for Claude..."
+
+          if [ -d ".workflows-lib" ]; then
+            if ! grep -q "^\.workflows-lib" .git/info/exclude 2>/dev/null; then
+              echo ".workflows-lib" >> .git/info/exclude 2>/dev/null || true
+            fi
+          fi
+
+          if [ -d ".workflows-actions" ]; then
+            if ! grep -q "^\.workflows-actions" .git/info/exclude 2>/dev/null; then
+              echo ".workflows-actions" >> .git/info/exclude 2>/dev/null || true
+            fi
+          fi
+
+          if [ -d ".reference" ]; then
+            if ! grep -q "^\.reference" .git/info/exclude 2>/dev/null; then
+              echo ".reference" >> .git/info/exclude 2>/dev/null || true
+            fi
+          fi
+
+          if ! grep -q "^\.github/scripts/node_modules" .git/info/exclude 2>/dev/null; then
+            echo ".github/scripts/node_modules" >> .git/info/exclude 2>/dev/null || true
+          fi
+          if ! grep -q \
+            "^\.workflows-lib/\.github/scripts/node_modules" \
+            .git/info/exclude 2>/dev/null; then
+            printf '%s\n' ".workflows-lib/.github/scripts/node_modules" \
+              >> .git/info/exclude 2>/dev/null || true
+          fi
+          if ! grep -q "^node_modules" .git/info/exclude 2>/dev/null; then
+            echo "node_modules" >> .git/info/exclude 2>/dev/null || true
+          fi
+
+          echo "Removing stale workflow artifact files..."
+          rm -f \
+            claude-output*.md claude-session*.log \
+            claude-session*.jsonl claude-analysis*.json \
+            2>/dev/null || true
+
+          echo "Git status after cleanup:"
+          git status --short || true
+
+          ignore_re='^(\.(workflows-(lib|actions)|gitignore)|\.github/scripts/node_modules|'
+          ignore_re+='\.workflows-lib/\.github/scripts/node_modules|node_modules|'
+          ignore_re+='claude-.*|autofix.*)$'
+          ignore_re+='|^(\.(workflows-(lib|actions)|gitignore)|\.github/scripts/node_modules|'
+          ignore_re+='\.workflows-lib/\.github/scripts/node_modules|node_modules|'
+          ignore_re+='claude-.*|autofix.*)/'
+          REMAINING=$(
+            git status --porcelain |
+              cut -c4- |
+              grep -cvE "$ignore_re" 2>/dev/null ||
+              echo "0"
+          )
+          REMAINING=$(printf '%s' "$REMAINING" | tr -d '[:space:]')
+          REMAINING=${REMAINING:-0}
+          echo "remaining-changes=${REMAINING}" >> "$GITHUB_OUTPUT"
+          if [ "$REMAINING" -gt 0 ]; then
+            echo "::notice::Found ${REMAINING} pre-existing change(s) in workspace."
+            git status --short
+          else
+            echo "Workspace is clean for Claude."
+          fi
+
+      - name: Surface merge conflicts
+        if: >-
+          inputs.prompt_file == '.github/claude/prompts/fix_merge_conflicts.md' ||
+          inputs.prompt_file == '.github/codex/prompts/fix_merge_conflicts.md'
+        env:
+          WORKFLOW_BASE_REF: ${{ inputs.base_ref || github.event.pull_request.base.ref || '' }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+
+          base_branch="${GITHUB_BASE_REF:-}"
+          if [ -z "$base_branch" ] && [ -n "${WORKFLOW_BASE_REF:-}" ]; then
+            base_branch="$WORKFLOW_BASE_REF"
+          fi
+          if [ -z "$base_branch" ]; then
+            base_branch="$({
+              git symbolic-ref refs/remotes/origin/HEAD 2>/dev/null |
+                sed 's@^refs/remotes/origin/@@'
+            } || true)"
+          fi
+          if [ -z "$base_branch" ]; then
+            echo "Error: could not determine base branch automatically." >&2
+            exit 1
+          fi
+
+          echo "Using base branch '$base_branch' to surface merge conflicts."
+          git fetch origin "$base_branch"
+          merge_exit=0
+          git merge --no-commit --no-ff "origin/$base_branch" || merge_exit=$?
+          if [ $merge_exit -ne 0 ]; then
+            echo "Merge conflicts detected (expected for conflict resolution)"
+            git status
+          else
+            echo "No merge conflicts - merge succeeded automatically"
+          fi
+
+      - name: Expose cached Claude CLI
+        run: echo "${{ runner.temp }}/agent-cli/claude/bin" >> "$GITHUB_PATH"
+
+      - name: Cache Claude CLI
+        id: claude_cli_cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ${{ runner.temp }}/agent-cli/claude
+          key: ${{ runner.os }}-${{ runner.arch }}-node24-claude-cli-${{ env.CLAUDE_CLI_VERSION }}-${{ env.CLAUDE_CLI_PACKAGE }}
+
+      - name: Preflight auth
+        id: preflight
+        env:
+          AUTH_JSON: ${{ secrets.CLAUDE_AUTH_JSON || '' }}
+          OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
+        run: |
+          set -euo pipefail
+
+          # Prefer CLAUDE_CODE_OAUTH_TOKEN (long-lived, from `claude setup-token`)
+          # over CLAUDE_AUTH_JSON (credentials.json with short-lived OAuth tokens).
+          if [ -n "$OAUTH_TOKEN" ]; then
+            echo "auth-method=oauth-token" >> "$GITHUB_OUTPUT"
+            echo "missing=false" >> "$GITHUB_OUTPUT"
+            # Ensure the CLI skips onboarding prompts in headless mode
+            mkdir -p "$HOME/.claude"
+            printf '{"hasCompletedOnboarding":true}' > "$HOME/.claude.json"
+            chmod 0600 "$HOME/.claude.json"
+          elif [ -n "$AUTH_JSON" ]; then
+            echo "auth-method=credentials-json" >> "$GITHUB_OUTPUT"
+            echo "missing=false" >> "$GITHUB_OUTPUT"
+
+            # Claude Code CLI reads credentials from ~/.claude/.credentials.json (primary)
+            # and may also check ~/.config/claude-code/auth.json (legacy).
+            # Normalize key name: CLI expects "accessToken" but some auth flows produce "token".
+            NORMALIZED=$(python3 -c "
+            import json, sys
+            data = json.loads(sys.stdin.read())
+            oauth = data.get('claudeAiOauth', {})
+            if 'token' in oauth and 'accessToken' not in oauth:
+                oauth['accessToken'] = oauth.pop('token')
+                data['claudeAiOauth'] = oauth
+            print(json.dumps(data))
+            " <<< "$AUTH_JSON")
+
+            for dir in "$HOME/.claude" "$HOME/.config/claude-code"; do
+              mkdir -p "$dir"
+              target="$dir/.credentials.json"
+              [ "$dir" = "$HOME/.config/claude-code" ] && target="$dir/auth.json"
+              printf '%s' "$NORMALIZED" > "$target"
+              chmod 0600 "$target"
+            done
+          else
+            echo "missing=true" >> "$GITHUB_OUTPUT"
+            echo "error=Missing Claude auth: set CLAUDE_CODE_OAUTH_TOKEN "\
+              "(preferred) or CLAUDE_AUTH_JSON secret" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+      - name: Ensure Claude CLI
+        if: steps.preflight.outputs.missing != 'true'
+        env:
+          NPM_CONFIG_PREFIX: ${{ runner.temp }}/agent-cli/claude
+          PACKAGE: ${{ inputs.claude_cli_package }}
+          VERSION: ${{ env.CLAUDE_CLI_VERSION }}
+        run: |
+          set -euo pipefail
+          if command -v claude >/dev/null 2>&1; then
+            echo "Claude CLI already present: $(command -v claude)"
+            exit 0
+          fi
+
+          if [ -z "$PACKAGE" ]; then
+            echo "::error::Claude CLI not found on PATH, and claude_cli_package is empty."
+            exit 1
+          fi
+
+          echo "Claude CLI not found; attempting npm install: ${PACKAGE}${VERSION:+@${VERSION}}"
+          if [ -n "$VERSION" ]; then
+            npm install -g "${PACKAGE}@${VERSION}"
+          else
+            npm install -g "${PACKAGE}"
+          fi
+
+          if ! command -v claude >/dev/null 2>&1; then
+            echo "::error::Claude CLI still not found after install."
+            echo "::error::If your CLI binary is not named 'claude', adjust claude_cli_package"
+            echo "::error::and/or pass the right claude_args for your environment."
+            exit 1
+          fi
+
+          echo "Installed Claude CLI: $(command -v claude)"
+          claude --version || true
+
+      - name: Resolve pinned model from shared table
+        id: model_table
+        if: always() && steps.capability_evidence.outcome != 'failure'
+        env:
+          WORK_KIND: ${{ inputs.work_kind }}
+          RUN_MODE: ${{ inputs.mode }}
+        run: |
+          set -uo pipefail
+          # One table for hosted and local runs (iamkayleb/Workflows@workflows_ref). A missing
+          # table never blocks the run: the CLI default model runs and this step says so.
+          resolver=".workflows-lib/scripts/agent_model_table.py"
+          table=".workflows-lib/.github/agents/model-table.json"
+          resolved="${RUNNER_TEMP:-/tmp}/model-table-claude.txt"
+          if [ -f "$resolver" ] && [ -f "$table" ] && python3 "$resolver" resolve \
+              --agent claude --surface hosted --work-kind "${WORK_KIND:-}" \
+              --mode "${RUN_MODE:-}" --table "$table" > "$resolved"; then
+            cat "$resolved" >> "$GITHUB_OUTPUT"
+            model="$(sed -n 's/^model=//p' "$resolved")"
+            effort="$(sed -n 's/^reasoning_effort=//p' "$resolved")"
+            kind="$(sed -n 's/^work_kind=//p' "$resolved")"
+            source="$(sed -n 's/^work_kind_source=//p' "$resolved")"
+            fallback="$(sed -n 's/^fallback_model=//p' "$resolved")"
+            echo "Pinned model: ${model} (work kind ${kind} via ${source}; effort ${effort:-none}; fallback ${fallback:-none})"
+            {
+              echo "## Claude pinned model"
+              echo ""
+              echo "- Model: \`${model}\`"
+              echo "- Work kind: \`${kind}\` (${source})"
+              echo "- Reasoning effort: \`${effort:-none}\`"
+              echo "- Fallback: \`${fallback:-none}\`"
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::warning::Shared model table unavailable at this workflows_ref; the claude CLI default model runs unpinned."
+          fi
+
+      - name: Run Claude
+        id: run_claude
+        if: always() && steps.capability_evidence.outcome != 'failure'
+        env:
+          PREFLIGHT_MISSING: ${{ steps.preflight.outputs.missing || 'false' }}
+          PREFLIGHT_ERROR: ${{ steps.preflight.outputs.error || '' }}
+          PROMPT_FILE: ${{ steps.prompt.outputs.file || '' }}
+          EXTRA_ARGS_RAW: ${{ inputs.claude_args }}
+          PR_NUMBER: ${{ inputs.pr_number }}
+          SKIP_PERMISSIONS: ${{ inputs.skip_permissions }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
+          PR_REF: ${{ inputs.pr_ref }}
+          MODEL: ${{ steps.model_table.outputs.model }}
+          MODEL_EFFORT: ${{ steps.model_table.outputs.reasoning_effort }}
+          MODEL_FALLBACK: ${{ steps.model_table.outputs.fallback_model }}
+        run: |
+          set -euo pipefail
+
+          extra_args_file="${RUNNER_TEMP:-/tmp}/claude-extra-args.txt"
+          : > "$extra_args_file"
+          if [ -n "${EXTRA_ARGS_RAW:-}" ]; then
+            python3 - "$EXTRA_ARGS_RAW" "$extra_args_file" <<'PY'
+          import json, shlex, sys
+
+          raw = (sys.argv[1] or '').strip()
+          out_path = sys.argv[2]
+
+          if not raw:
+              args = []
+          elif raw.startswith('['):
+              try:
+                  value = json.loads(raw)
+              except json.JSONDecodeError as exc:
+                  raise SystemExit(f"claude_args JSON parse failed: {exc}")
+              if not isinstance(value, list):
+                  raise SystemExit("claude_args JSON must be an array")
+              for idx, item in enumerate(value):
+                  if not isinstance(item, str):
+                      raise SystemExit(f"claude_args JSON array item {idx} must be a string")
+                  if '\x00' in item:
+                      raise SystemExit(f"claude_args JSON array item {idx} contains NUL")
+              args = value
+          else:
+              try:
+                  args = shlex.split(raw)
+              except ValueError as exc:
+                  raise SystemExit(f"claude_args split failed: {exc}")
+              for idx, item in enumerate(args):
+                  if '\x00' in item:
+                      raise SystemExit(f"claude_args arg {idx} contains NUL")
+
+          with open(out_path, 'w', encoding='utf-8') as handle:
+              for arg in args:
+                  handle.write(arg)
+                  handle.write('\n')
+
+          print(f"Parsed {len(args)} claude extra arg(s).")
+          PY
+          fi
+          mapfile -t extra_args < "$extra_args_file" || true
+
+          if [ "$PREFLIGHT_MISSING" = "true" ]; then
+            summary="$PREFLIGHT_ERROR"
+            echo "exit-code=1" >> "$GITHUB_OUTPUT"
+            echo "error-summary=$summary" >> "$GITHUB_OUTPUT"
+            echo "final-message=" >> "$GITHUB_OUTPUT"
+            echo "final-message-summary=$summary" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+
+          if [ -z "${PROMPT_FILE:-}" ]; then
+            if [ -n "${PR_NUMBER:-}" ]; then
+              PROMPT_FILE="claude-prompt-${PR_NUMBER}.md"
+            else
+              PROMPT_FILE="claude-prompt.md"
+            fi
+            echo "::notice::Prompt output was empty; using assembled prompt fallback: "\
+              "${PROMPT_FILE}"
+          fi
+
+          if [ -z "$PROMPT_FILE" ] || [ ! -f "$PROMPT_FILE" ]; then
+            summary="Prompt preparation failed (missing prompt file)."
+            echo "exit-code=1" >> "$GITHUB_OUTPUT"
+            echo "error-summary=$summary" >> "$GITHUB_OUTPUT"
+            echo "final-message=" >> "$GITHUB_OUTPUT"
+            echo "final-message-summary=$summary" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+
+          prompt_content="$(cat "$PROMPT_FILE")"
+          if [ -n "${PR_NUMBER:-}" ]; then
+            output_file="claude-output-${PR_NUMBER}.md"
+          else
+            output_file="claude-output.md"
+          fi
+
+          perm_flag=()
+          if [ "${SKIP_PERMISSIONS:-true}" = "true" ]; then
+            perm_flag=("--dangerously-skip-permissions")
+          fi
+
+          # Use PR-specific session log filename (mirrors Codex runner pattern)
+          if [ -n "${PR_NUMBER:-}" ]; then
+            SESSION_LOG="claude-session-${PR_NUMBER}.log"
+          else
+            SESSION_LOG="claude-session.log"
+          fi
+
+          echo "Running Claude Code in agentic mode..."
+          echo "Prompt file: $PROMPT_FILE"
+          echo "Output file: $output_file"
+          echo "Session log: $SESSION_LOG"
+
+          # claude -p (--print) runs in non-interactive agentic mode:
+          # all tools execute, and the final text response goes to stdout.
+          # Note: --output-file does NOT exist in Claude CLI; use shell
+          # redirection.  Tee to $SESSION_LOG so we have a debug artifact
+          # even if the run fails.
+          echo "agent-execution-started=true" >> "$GITHUB_OUTPUT"
+          set +e
+          # requested-model is what the CLI is asked for: caller extra args come after the
+          # pinned --model on the command line, so their last --model wins.
+          requested_model="${MODEL:-}"
+          for ((i = 0; i < ${#extra_args[@]}; i++)); do
+            case "${extra_args[i]}" in
+              --model) requested_model="${extra_args[i+1]:-}" ;;
+              --model=*) requested_model="${extra_args[i]#--model=}" ;;
+            esac
+          done
+          echo "requested-model=$requested_model" >> "$GITHUB_OUTPUT"
+          # Transcripts written after this marker belong to this run (Detect reported model).
+          touch "${RUNNER_TEMP:-/tmp}/claude-run-start.marker"
+          claude -p "$prompt_content" \
+            "${perm_flag[@]}" \
+            ${MODEL:+--model "$MODEL"} \
+            ${MODEL_EFFORT:+--effort "$MODEL_EFFORT"} \
+            ${MODEL_FALLBACK:+--fallback-model "$MODEL_FALLBACK"} \
+            "${extra_args[@]}" \
+            2>&1 | tee "$SESSION_LOG" > "$output_file"
+          status=${PIPESTATUS[0]}
+          set -e
+
+          # Diagnostic: show what Claude did to the workspace
+          echo "::group::Post-Claude workspace diagnostics"
+          echo "Claude exit code: $status"
+          echo "Git status after Claude run:"
+          git status --short || true
+          echo "Unpushed commits (if any):"
+          diag_branch="${PR_REF:-}"
+          diag_branch="${diag_branch#refs/heads/}"
+          git log --oneline "origin/${diag_branch:-HEAD}"..HEAD 2>/dev/null || \
+            git log --oneline -5 2>/dev/null || true
+          echo "::endgroup::"
+
+
+          echo "exit-code=$status" >> "$GITHUB_OUTPUT"
+          PYTHONPATH="${GITHUB_WORKSPACE}/.workflows-lib:${GITHUB_WORKSPACE}" \
+            python -m scripts.runner_lib parse-output \
+              --provider claude \
+              --raw-output-file "$output_file" >/tmp/claude-runner-result.json
+
+          if [ "$status" -ne 0 ]; then
+            exit "$status"
+          fi
+
+      - name: Detect reported model
+        id: reported_model
+        if: always() && steps.run_claude.outputs.agent-execution-started == 'true'
+        continue-on-error: true
+        run: |
+          set -uo pipefail
+          # The claude CLI records each main-thread assistant turn's model in its session
+          # transcript, so a --fallback-model switch shows up here. This run's transcript is the
+          # newest one written after the start marker; none found -> reported-model stays "".
+          marker="${RUNNER_TEMP:-/tmp}/claude-run-start.marker"
+          projects="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects"
+          transcript=""
+          if [ -f "$marker" ] && [ -d "$projects" ]; then
+            transcript="$(
+              find "$projects" -mindepth 2 -maxdepth 2 -name '*.jsonl' -newer "$marker" \
+                -print0 2>/dev/null | xargs -0 -r ls -t 2>/dev/null | head -n 1
+            )"
+          fi
+          PYTHONPATH="${GITHUB_WORKSPACE}/.workflows-lib:${GITHUB_WORKSPACE}" \
+            python -m scripts.runner_lib detect-model \
+              --provider claude --source-file "$transcript" ||
+            echo "reported-model=" >> "$GITHUB_OUTPUT"
+
+      - name: Commit and push changes
+        id: commit
+        if: always() && steps.capability_evidence.outcome != 'failure'
+        env:
+          PUSH_TOKEN: ${{ steps.run_base.outputs.push_token || '' }}
+          PUSH_ALLOWED: ${{ steps.run_base.outputs.push_allowed }}
+          PR_REF: ${{ inputs.pr_ref }}
+          MODE: ${{ inputs.mode }}
+          PR_NUMBER: ${{ inputs.pr_number }}
+        run: |
+          set -euo pipefail
+
+          REMOTE_URL="https://x-access-token:${PUSH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          target_branch="${PR_REF:-$(git rev-parse --abbrev-ref HEAD)}"
+          target_branch="${target_branch#refs/heads/}"
+
+          # Count uncommitted changes
+          CHANGED_FILES=$(git status --porcelain | wc -l | tr -d ' ')
+          echo "files-changed=${CHANGED_FILES}" >> "$GITHUB_OUTPUT"
+
+          if [ "$CHANGED_FILES" -eq 0 ] &&
+            ! git rev-parse -q --verify MERGE_HEAD >/dev/null; then
+            echo "No uncommitted changes."
+            # Claude Code in agentic mode (--dangerously-skip-permissions) can
+            # create its own git commits via the Bash tool.  Check for unpushed
+            # commits that need pushing — mirrors the Codex runner pattern.
+            git fetch "$REMOTE_URL" "$target_branch" 2>/dev/null || true
+
+            UNPUSHED_COMMITS=0
+            if git rev-parse "FETCH_HEAD" >/dev/null 2>&1; then
+              UNPUSHED_COMMITS=$(git rev-list FETCH_HEAD..HEAD --count 2>/dev/null || echo "0")
+            else
+              # Remote branch doesn't exist yet — all local commits are unpushed
+              UNPUSHED_COMMITS=$(git rev-list HEAD --count 2>/dev/null || echo "0")
+            fi
+
+            if [ "$UNPUSHED_COMMITS" -gt 0 ]; then
+              echo "Found ${UNPUSHED_COMMITS} unpushed commit(s) from Claude — pushing them."
+              COMMIT_SHA=$(git rev-parse HEAD)
+              echo "commit-sha=${COMMIT_SHA}" >> "$GITHUB_OUTPUT"
+              echo "changes-made=true" >> "$GITHUB_OUTPUT"
+              # Count files changed across unpushed commits so keepalive
+              # does not treat this as a zero-activity round.
+              if git rev-parse "FETCH_HEAD" >/dev/null 2>&1; then
+                AGENT_FILES=$(git diff --name-only FETCH_HEAD..HEAD | wc -l | tr -d ' ')
+              else
+                AGENT_FILES=$(
+                  git diff --name-only HEAD~"${UNPUSHED_COMMITS}"..HEAD 2>/dev/null |
+                    wc -l |
+                    tr -d ' ' ||
+                    echo "1"
+                )
+              fi
+              echo "files-changed=${AGENT_FILES:-1}" >> "$GITHUB_OUTPUT"
+              if [ "$PUSH_ALLOWED" != "true" ] || [ -z "$PUSH_TOKEN" ]; then
+                echo "::error::GitHub App token missing; refusing to push without app identity."
+                exit 1
+              fi
+              if git rev-parse "FETCH_HEAD" >/dev/null 2>&1; then
+                echo "Rebasing unpushed commits onto ${target_branch} before push."
+                if ! git rebase FETCH_HEAD; then
+                  echo "::warning::Rebase failed; attempting merge strategy before push."
+                  git rebase --abort 2>/dev/null || true
+                  if ! git pull --no-rebase "$REMOTE_URL" "$target_branch" \
+                    --allow-unrelated-histories; then
+                    echo "::error::Merge fallback failed; refusing to push an inconsistent state."
+                    exit 1
+                  fi
+                fi
+                COMMIT_SHA=$(git rev-parse HEAD)
+                echo "commit-sha=${COMMIT_SHA}" >> "$GITHUB_OUTPUT"
+              fi
+              # Use plain push (not --force-with-lease) because git fetch <URL>
+              # updates FETCH_HEAD but not the local tracking ref, causing
+              # --force-with-lease to reject with "stale info".
+              for attempt in 1 2 3; do
+                echo "Push attempt ${attempt}/3 (unpushed commits path)..."
+                if git push "$REMOTE_URL" "HEAD:${target_branch}"; then
+                  echo "::notice::Pushed ${UNPUSHED_COMMITS} commit(s) from Claude "\
+                    "(attempt ${attempt}, SHA: ${COMMIT_SHA})"
+                  exit 0
+                fi
+                echo "::warning::Push failed (attempt ${attempt})"
+                if [ "$attempt" -lt 3 ]; then
+                  sleep $((attempt * 5))
+                  git fetch "$REMOTE_URL" "$target_branch" 2>/dev/null || true
+                  if git rev-parse "FETCH_HEAD" >/dev/null 2>&1; then
+                    if ! git rebase FETCH_HEAD; then
+                      echo "::warning::Rebase failed on retry; attempting merge."
+                      git rebase --abort 2>/dev/null || true
+                      git pull --no-rebase "$REMOTE_URL" "$target_branch" \
+                        --allow-unrelated-histories || true
+                    fi
+                    COMMIT_SHA="$(git rev-parse HEAD)"
+                    echo "commit-sha=${COMMIT_SHA}" >> "$GITHUB_OUTPUT"
+                  fi
+                fi
+              done
+              echo "::error::Failed to push unpushed commits after 3 attempts."
+              exit 1
+            fi
+
+            echo "No uncommitted changes and no unpushed commits."
+            echo "changes-made=false" >> "$GITHUB_OUTPUT"
+            echo "commit-sha=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [ "$PUSH_ALLOWED" != "true" ] || [ -z "$PUSH_TOKEN" ]; then
+            echo "changes-made=true" >> "$GITHUB_OUTPUT"
+            echo "commit-sha=" >> "$GITHUB_OUTPUT"
+            echo "::error::Claude made changes but no GitHub App push token is available."
+            echo "::error::Configure WORKFLOWS_APP_ID/WORKFLOWS_APP_PRIVATE_KEY."
+            exit 1
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          # Check if only agents/*.md bootstrap files changed — skip commit
+          # to reduce noise. Mirrors reusable-codex-run.yml pattern.
+          STATUS_ONLY_CHANGES=$(
+            git status --porcelain |
+              grep -cvE '^\S+\s+agents/.*\.md$' || echo "0"
+          )
+          if [ "$STATUS_ONLY_CHANGES" -eq 0 ] && [ "$CHANGED_FILES" -gt 0 ] &&
+            ! git rev-parse -q --verify MERGE_HEAD >/dev/null; then
+            echo "Only agent bootstrap files changed - skipping commit to reduce noise."
+            echo "changes-made=false" >> "$GITHUB_OUTPUT"
+            echo "commit-sha=" >> "$GITHUB_OUTPUT"
+            git checkout -- agents/ 2>/dev/null || true
+            exit 0
+          fi
+
+          # Shared artifact contract also used by the pre-timeout checkpoint.
+          python3 .workflows-lib/scripts/stage_agent_changes.py
+
+          # Bail if all changes were artifacts — but still check for unpushed
+          # commits from Claude (it may have committed via Bash tool).
+          if git diff --cached --quiet &&
+            ! git rev-parse -q --verify MERGE_HEAD >/dev/null; then
+            echo "::notice::No non-artifact changes to commit after filtering."
+            # Fetch remote so FETCH_HEAD is current (mirrors Codex runner pattern).
+            git fetch "$REMOTE_URL" "$target_branch" 2>/dev/null || true
+            UNPUSHED=$(git rev-list FETCH_HEAD..HEAD --count 2>/dev/null || echo "0")
+            if [ "$UNPUSHED" -gt 0 ]; then
+              echo "::notice::Found ${UNPUSHED} unpushed commit(s) from Claude — pushing them."
+              sha=$(git rev-parse HEAD)
+              echo "commit-sha=$sha" >> "$GITHUB_OUTPUT"
+              echo "changes-made=true" >> "$GITHUB_OUTPUT"
+              AGENT_FILES=$(git diff --name-only FETCH_HEAD..HEAD | wc -l | tr -d ' ')
+              echo "files-changed=${AGENT_FILES:-1}" >> "$GITHUB_OUTPUT"
+              # Rebase onto the remote tip so the push is a fast-forward.
+              # Without this, Claude's commit sits on the stale checkout base
+              # and the push is non-fast-forward when the branch has advanced.
+              if git rev-parse "FETCH_HEAD" >/dev/null 2>&1; then
+                echo "Rebasing unpushed commits onto ${target_branch} before push."
+                if ! git rebase FETCH_HEAD; then
+                  echo "::warning::Rebase failed; attempting merge strategy before push."
+                  git rebase --abort 2>/dev/null || true
+                  if ! git pull --no-rebase "$REMOTE_URL" "$target_branch" \
+                    --allow-unrelated-histories; then
+                    echo "::error::Merge fallback failed; refusing to push an inconsistent state."
+                    exit 1
+                  fi
+                fi
+                sha="$(git rev-parse HEAD)"
+                echo "commit-sha=${sha}" >> "$GITHUB_OUTPUT"
+              fi
+              # Plain push with retry (not --force-with-lease, which fails
+              # after bare fetch due to stale local tracking ref).
+              for attempt in 1 2 3; do
+                echo "Push attempt ${attempt}/3 (post-filter unpushed path)..."
+                if git push "$REMOTE_URL" "HEAD:${target_branch}"; then
+                  echo "::notice::Pushed ${UNPUSHED} commit(s) (attempt ${attempt}, SHA: ${sha})"
+                  exit 0
+                fi
+                echo "::warning::Push failed (attempt ${attempt})"
+                if [ "$attempt" -lt 3 ]; then
+                  sleep $((attempt * 5))
+                  git fetch "$REMOTE_URL" "$target_branch" 2>/dev/null || true
+                  if git rev-parse "FETCH_HEAD" >/dev/null 2>&1; then
+                    if ! git rebase FETCH_HEAD; then
+                      echo "::warning::Rebase failed on retry; attempting merge."
+                      git rebase --abort 2>/dev/null || true
+                      git pull --no-rebase "$REMOTE_URL" "$target_branch" \
+                        --allow-unrelated-histories || true
+                    fi
+                    sha="$(git rev-parse HEAD)"
+                    echo "commit-sha=${sha}" >> "$GITHUB_OUTPUT"
+                  fi
+                fi
+              done
+              echo "::error::Failed to push after 3 attempts (post-filter path)."
+              exit 1
+            fi
+            echo "changes-made=false" >> "$GITHUB_OUTPUT"
+            echo "commit-sha=" >> "$GITHUB_OUTPUT"
+            echo "files-changed=0" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          echo "::group::Changes being committed"
+          git diff --cached --stat
+          echo "::endgroup::"
+
+          commit_message="Claude (${MODE}) automated update"
+          if [ -n "${PR_NUMBER:-}" ]; then
+            commit_message+=" for PR #${PR_NUMBER}"
+          fi
+          git commit -m "$commit_message" || { echo "::error::git commit failed"; exit 1; }
+          sha="$(git rev-parse HEAD)"
+          echo "commit-sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "changes-made=true" >> "$GITHUB_OUTPUT"
+
+          # Sync with remote before push — the branch may have advanced
+          # during the Claude run. Mirrors reusable-codex-run.yml pattern.
+          echo "::group::Sync with remote before push"
+          git fetch "$REMOTE_URL" "$target_branch" 2>/dev/null || true
+          if git rev-parse "FETCH_HEAD" >/dev/null 2>&1; then
+            REMOTE_AHEAD=$(git rev-list HEAD..FETCH_HEAD --count 2>/dev/null || echo "0")
+            if [ "$REMOTE_AHEAD" -gt 0 ]; then
+              echo "Remote is ${REMOTE_AHEAD} commit(s) ahead — rebasing."
+              if ! git rebase FETCH_HEAD; then
+                echo "::warning::Rebase failed; attempting merge strategy."
+                git rebase --abort 2>/dev/null || true
+                git pull --no-rebase "$REMOTE_URL" "$target_branch" \
+                  --allow-unrelated-histories || true
+              fi
+              sha="$(git rev-parse HEAD)"
+              echo "commit-sha=$sha" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+          echo "::endgroup::"
+
+          # Push with retry (3 attempts). On each retry, re-fetch and
+          # re-rebase in case the branch advanced again.
+          for attempt in 1 2 3; do
+            echo "Push attempt ${attempt}/3..."
+            if git push "$REMOTE_URL" "HEAD:${target_branch}"; then
+              echo "::notice::Push succeeded (attempt ${attempt}, SHA: ${sha})"
+              exit 0
+            fi
+            echo "::warning::Push failed (attempt ${attempt})"
+            if [ "$attempt" -lt 3 ]; then
+              sleep $((attempt * 5))
+              git fetch "$REMOTE_URL" "$target_branch" 2>/dev/null || true
+              if git rev-parse "FETCH_HEAD" >/dev/null 2>&1; then
+                if ! git rebase FETCH_HEAD; then
+                  echo "::warning::Rebase failed on retry; attempting merge."
+                  git rebase --abort 2>/dev/null || true
+                  git pull --no-rebase "$REMOTE_URL" "$target_branch" \
+                    --allow-unrelated-histories || true
+                fi
+                sha="$(git rev-parse HEAD)"
+                echo "commit-sha=$sha" >> "$GITHUB_OUTPUT"
+              fi
+            fi
+          done
+          echo "::error::Failed to push after 3 attempts."
+          exit 1
+
+      - name: Upload Claude output
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          retention-days: 14
+          name: claude-output-${{ inputs.pr_number || github.run_id }}
+          path: |
+            claude-output*.md
+            claude-session*.log
+            claude-session*.jsonl
+          if-no-files-found: ignore
+
+      - name: Analyze Claude session
+        id: analyze_session
+        if: always()
+        env:
+          PYTHONPATH: ${{ github.workspace }}/.workflows-lib:${{ github.workspace }}
+          PR_NUM: ${{ inputs.pr_number }}
+        run: |
+          set -euo pipefail
+
+          if [ -n "${PR_NUM}" ]; then
+            SESSION_LOG="claude-session-${PR_NUM}.log"
+          else
+            SESSION_LOG="claude-session.log"
+          fi
+
+          # Check if session file exists and has content
+          if [ ! -f "$SESSION_LOG" ] || [ ! -s "$SESSION_LOG" ]; then
+            echo "No Claude session log found or file is empty"
+            echo "session-available=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+                    line_count=$(wc -l < "$SESSION_LOG")
+                    byte_count=$(wc -c < "$SESSION_LOG")
+                    echo "Session log captured: ${line_count} lines, ${byte_count} bytes"
+          echo "session-available=true" >> "$GITHUB_OUTPUT"
+          echo "session-file=$SESSION_LOG" >> "$GITHUB_OUTPUT"
+
+      - name: Analyze task completion with LLM
+        id: llm_analysis
+        if: >-
+          always() &&
+          steps.analyze_session.outputs.session-available == 'true' &&
+          inputs.pr_number != ''
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
+          WORKFLOWS_ANALYSIS_CLI: claude
+          PYTHONPATH: ${{ github.workspace }}/.workflows-lib:${{ github.workspace }}
+          PR_NUM: ${{ inputs.pr_number }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          SESSION_LOG="${{ steps.analyze_session.outputs.session-file }}"
+          ANALYSIS_FILE="claude-analysis-${PR_NUM}.json"
+
+          # Fetch PR body to extract tasks
+          echo "Fetching PR #${PR_NUM} body..."
+          set +e
+          PR_BODY=$(gh pr view "${PR_NUM}" --json body --jq '.body' 2>&1)
+          fetch_exit=$?
+          set -e
+
+          if [ $fetch_exit -ne 0 ] || [ -z "$PR_BODY" ]; then
+            echo "::warning::Could not fetch PR body for #${PR_NUM} (exit code: $fetch_exit)"
+            echo "::warning::LLM task completion analysis will be skipped"
+            if [ $fetch_exit -ne 0 ]; then
+              echo "Error output: $PR_BODY"
+            fi
+            echo "llm-analysis-run=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # Save PR body to temp file
+          printf '%s' "$PR_BODY" > pr_body.md
+
+          # Run full LLM analysis and save JSON output
+          # The analyze_codex_session.py script auto-detects text vs JSONL input,
+          # so it works with Claude's plain-text session logs (data_source=summary).
+          echo "Running LLM-powered task completion analysis..."
+          if [ ! -f .workflows-lib/scripts/analyze_codex_session.py ]; then
+            echo "::error::Analysis script not found."
+            echo "::error::Missing: .workflows-lib/scripts/analyze_codex_session.py"
+            echo "llm-analysis-run=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          python3 .workflows-lib/scripts/analyze_codex_session.py \
+            --session-file "$SESSION_LOG" \
+            --pr-body-file pr_body.md \
+            --output json > "$ANALYSIS_FILE" || {
+              echo "::warning::LLM analysis failed, continuing without it"
+              cat "$ANALYSIS_FILE" 2>/dev/null || true
+              echo "llm-analysis-run=false" >> "$GITHUB_OUTPUT"
+              rm -f "$ANALYSIS_FILE"
+              exit 0
+            }
+
+          echo "llm-analysis-run=true" >> "$GITHUB_OUTPUT"
+          echo "analysis-file=$ANALYSIS_FILE" >> "$GITHUB_OUTPUT"
+
+          # Extract key fields for downstream use
+          if [ -f "$ANALYSIS_FILE" ]; then
+            python3 - "$ANALYSIS_FILE" >> "$GITHUB_OUTPUT" <<'PY'
+          import json
+          import sys
+
+          analysis_path = sys.argv[1]
+          with open(analysis_path, encoding='utf-8') as handle:
+              data = json.load(handle)
+
+          completed_tasks = json.dumps(data.get('completed_tasks', []))
+          quality_warnings = json.dumps(data.get('quality_warnings', []))
+
+          print(f"completed-tasks={completed_tasks}")
+          print(f"provider={data.get('provider', 'unknown')}")
+          print(f"model={data.get('model', 'unknown')}")
+          print(f"confidence={data.get('confidence', 0)}")
+          print(f"raw-confidence={data.get('raw_confidence', data.get('confidence', 0))}")
+          print(f"effort-score={data.get('effort_score', 0)}")
+          print(f"data-quality={data.get('data_quality', 'unknown')}")
+          print(f"analysis-text-length={data.get('analysis_text_length', 0)}")
+          print(f"quality-warnings={quality_warnings}")
+          PY
+          fi
+
+      - name: Compatibility outputs (LLM analysis)
+        id: compat
+        if: always()
+        env:
+          LLM_RAN: ${{ steps.llm_analysis.outputs.llm-analysis-run }}
+          LLM_PROVIDER: ${{ steps.llm_analysis.outputs.provider }}
+          LLM_MODEL: ${{ steps.llm_analysis.outputs.model }}
+          LLM_CONFIDENCE: ${{ steps.llm_analysis.outputs.confidence }}
+          LLM_COMPLETED_TASKS: ${{ steps.llm_analysis.outputs.completed-tasks }}
+        run: |
+          # If LLM analysis ran, forward its outputs; otherwise emit placeholders.
+          if [ "${LLM_RAN}" = "true" ]; then
+            {
+              echo "llm-analysis-run=true"
+              echo "llm-provider=${LLM_PROVIDER}"
+              echo "llm-model=${LLM_MODEL}"
+              echo "llm-confidence=${LLM_CONFIDENCE}"
+              echo "llm-completed-tasks=${LLM_COMPLETED_TASKS}"
+              has_completions="false"
+              if [ -n "${LLM_COMPLETED_TASKS}" ] && [ "${LLM_COMPLETED_TASKS}" != "[]" ]; then
+                has_completions="true"
+              fi
+              echo "llm-has-completions=${has_completions}"
+            } >> "$GITHUB_OUTPUT"
+          else
+            {
+              echo "llm-analysis-run=false"
+              echo "llm-provider="
+              echo "llm-model="
+              echo "llm-confidence="
+              echo "llm-completed-tasks=[]"
+              echo "llm-has-completions=false"
+            } >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Post completion checkpoint comment
+        id: completion_comment
+        if: steps.commit.outputs.changes-made == 'true' && inputs.pr_number != ''
+        uses: actions/github-script@v9
+        env:
+          PR_NUMBER: ${{ inputs.pr_number }}
+          COMMIT_SHA: ${{ steps.commit.outputs.commit-sha }}
+          ITERATION: ${{ inputs.iteration || '' }}
+        with:
+          script: |
+            // Try .workflows-lib first (consumer repos), fall back to local copy
+            const fs = require('fs');
+                      const workflowsLibPath =
+                        './.workflows-lib/.github/scripts/post_completion_comment.js';
+                      const localPath = './.github/scripts/post_completion_comment.js';
+                      const modulePath = fs.existsSync(workflowsLibPath)
+                        ? workflowsLibPath
+                        : localPath;
+            const { postCompletionComment } = require(modulePath);
+
+            // Determine prompt file — prefer PR-specific variant, then generic.
+            // The prompt file name is passed to postCompletionComment which uses
+            // it as the base name; it also checks for PR-specific variants internally.
+            const prNumber = process.env.PR_NUMBER || '';
+            let promptFile = 'claude-prompt.md';
+            if (prNumber) {
+              const prSpecific = `claude-prompt-${prNumber}.md`;
+              if (fs.existsSync(prSpecific)) {
+                promptFile = prSpecific;
+              }
+            }
+            // Also check codex-prompt as shared belt PRs use that naming.
+            // Only fall back when no claude-prompt variant exists at all.
+            if (!fs.existsSync(promptFile)) {
+              const codexFallback = prNumber ? `codex-prompt-${prNumber}.md` : 'codex-prompt.md';
+              if (fs.existsSync(codexFallback)) {
+                core.info(`No claude-prompt file found; using ${codexFallback}`);
+                promptFile = codexFallback;
+              }
+            }
+
+            const result = await postCompletionComment({
+              github, context, core,
+              inputs: {
+                pr_number: process.env.PR_NUMBER,
+                commit_sha: process.env.COMMIT_SHA,
+                iteration: process.env.ITERATION,
+                prompt_file: promptFile,
+              },
+            });
+            core.setOutput('posted', result.posted ? 'true' : 'false');
+            core.setOutput('tasks', String(result.tasks || 0));
+            core.setOutput('acceptance', String(result.acceptance || 0));
+            if (result.posted) {
+              core.info(
+                `Posted completion checkpoint: ${result.tasks} tasks, ` +
+                  `${result.acceptance} acceptance criteria`,
+              );
+            }
+
+      - name: Classify failure
+        id: classify_failure
+        if: always() && steps.run_claude.outputs.exit-code != '0'
+        uses: actions/github-script@v9
+        env:
+          EXIT_CODE: ${{ steps.run_claude.outputs.exit-code }}
+          OUTPUT_SUMMARY: ${{ steps.run_claude.outputs.final-message-summary }}
+          PREFLIGHT_ERROR: ${{ steps.preflight.outputs.error || '' }}
+          MODE: ${{ inputs.mode }}
+          PR_NUMBER: ${{ inputs.pr_number }}
+        with:
+          script: |
+            const fs = require('fs');
+            // error_classifier.js is synced to consumer repos and also present in Workflows repo
+            const classifierPath = './.github/scripts/error_classifier.js';
+            if (!fs.existsSync(classifierPath)) {
+              core.warning('error_classifier.js not found; skipping error classification');
+              core.setOutput('error_category', 'unknown');
+              core.setOutput('error_type', 'unknown');
+              core.setOutput('error_recovery', 'retry');
+              core.setOutput('is_transient', 'false');
+              return;
+            }
+
+            const { classifyError, ERROR_CATEGORIES, suggestRecoveryAction } =
+              require(classifierPath);
+
+            const exitCode = process.env.EXIT_CODE || '';
+            const summary = [process.env.OUTPUT_SUMMARY, process.env.PREFLIGHT_ERROR]
+              .filter(Boolean)
+              .join(' ');
+
+            const errorInfo = classifyError({
+              code: exitCode,
+              message: summary,
+            });
+
+            let errorType = 'unknown';
+            if (exitCode && exitCode !== '0') {
+              if (errorInfo.category === ERROR_CATEGORIES.transient) {
+                errorType = 'infrastructure';
+              } else if (errorInfo.category === ERROR_CATEGORIES.auth) {
+                errorType = 'auth';
+              } else {
+                errorType = 'claude';
+              }
+            }
+
+            core.setOutput('error_category', errorInfo.category);
+            core.setOutput('error_type', errorType);
+            core.setOutput('error_recovery', errorInfo.recovery);
+            const isTransient =
+              errorInfo.category === ERROR_CATEGORIES.transient ? 'true' : 'false';
+            core.setOutput('is_transient', isTransient);
+
+            core.setOutput('error_summary', summary || '');
+
+            console.log(`Error Classification:`);
+            console.log(`  Category: ${errorInfo.category}`);
+            console.log(`  Type: ${errorType}`);
+            console.log(`  Recovery: ${errorInfo.recovery}`);
+
+      - name: Write error summary to GITHUB_STEP_SUMMARY
+        if: always() && steps.run_claude.outputs.exit-code != '0'
+        env:
+          EXIT_CODE: ${{ steps.run_claude.outputs.exit-code }}
+          OUTPUT_SUMMARY: ${{ steps.run_claude.outputs.final-message-summary }}
+          ERROR_CATEGORY: ${{ steps.classify_failure.outputs.error_category }}
+          ERROR_TYPE: ${{ steps.classify_failure.outputs.error_type }}
+          ERROR_RECOVERY: ${{ steps.classify_failure.outputs.error_recovery }}
+          MODE: ${{ inputs.mode }}
+          PR_NUMBER: ${{ inputs.pr_number }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## Claude Run Failed"
+            echo ""
+            echo "| Field | Value |"
+            echo "|-------|-------|"
+            echo "| Mode | ${MODE:-unknown} |"
+            echo "| Exit Code | ${EXIT_CODE:-unknown} |"
+            echo "| Error Category | ${ERROR_CATEGORY:-unknown} |"
+            echo "| Error Type | ${ERROR_TYPE:-unknown} |"
+            if [ -n "${PR_NUMBER:-}" ]; then
+              echo "| PR | #${PR_NUMBER} |"
+            fi
+            echo ""
+            echo "### Recovery Guidance"
+            echo ""
+            echo "${ERROR_RECOVERY:-Check logs for more details.}"
+            echo ""
+            if [ -n "${OUTPUT_SUMMARY:-}" ]; then
+              echo "### Output Summary"
+              echo ""
+              echo '```'
+              echo "${OUTPUT_SUMMARY}"
+              echo '```'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Create error diagnostics artifact
+        if: always() && steps.run_claude.outputs.exit-code != '0'
+        env:
+          EXIT_CODE: ${{ steps.run_claude.outputs.exit-code }}
+          OUTPUT_SUMMARY: ${{ steps.run_claude.outputs.final-message-summary }}
+          ERROR_CATEGORY: ${{ steps.classify_failure.outputs.error_category }}
+          ERROR_TYPE: ${{ steps.classify_failure.outputs.error_type }}
+          ERROR_RECOVERY: ${{ steps.classify_failure.outputs.error_recovery }}
+          IS_TRANSIENT: ${{ steps.classify_failure.outputs.is_transient }}
+          MODE: ${{ inputs.mode }}
+          PR_NUMBER: ${{ inputs.pr_number }}
+          RUN_URL: >-
+            ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          # Written OUTSIDE the checkout. This directory only ever feeds the
+          # upload-artifact step below, and a staging directory in the working tree is a
+          # liability: the shared staging helper excludes known artifact paths, but
+          # this diagnostic directory is not a source change. It had been safe only because
+          # that step happens to run FIRST -- ordering, not a safety property. Reorder the
+          # steps or add a later commit step and it becomes the
+          # langsmith-fleet-worker-attempt.json defect (PR #3210), which reached six
+          # consumer repos. RUNNER_TEMP is wiped between jobs and is never part of the
+          # repository, so the class is removed rather than the exclusion list extended.
+          DIAG_DIR="${RUNNER_TEMP:-/tmp}/error-diagnostics"
+          mkdir -p "$DIAG_DIR"
+
+          # Create JSON diagnostics file
+          cat > "$DIAG_DIR"/diagnostics.json << JSONEOF
+          {
+            "timestamp": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
+            "run_id": "${{ github.run_id }}",
+            "run_url": "${RUN_URL}",
+            "agent": "claude",
+            "mode": "${MODE:-unknown}",
+            "pr_number": "${PR_NUMBER:-}",
+            "exit_code": "${EXIT_CODE:-unknown}",
+            "error_category": "${ERROR_CATEGORY:-unknown}",
+            "error_type": "${ERROR_TYPE:-unknown}",
+            "is_transient": ${IS_TRANSIENT:-false},
+            "recovery_guidance": "${ERROR_RECOVERY:-unknown}"
+          }
+          JSONEOF
+
+          # Copy claude output if available
+          for f in claude-output*.md; do
+            [ -f "$f" ] && cp "$f" "$DIAG_DIR"/ && break
+          done 2>/dev/null || true
+
+          echo "Created error diagnostics in $DIAG_DIR"
+
+      - name: Upload error diagnostics
+        if: always() && steps.run_claude.outputs.exit-code != '0'
+        uses: actions/upload-artifact@v7
+        with:
+          name: error-diagnostics-${{ inputs.mode }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/error-diagnostics/
+          retention-days: 30
+
+      - name: Post PR comment on non-transient failure
+        if: >-
+          always() && steps.run_claude.outputs.exit-code != '0' &&
+          steps.classify_failure.outputs.is_transient != 'true' && inputs.pr_number != ''
+        uses: actions/github-script@v9
+        env:
+          PR_NUMBER: ${{ inputs.pr_number }}
+          EXIT_CODE: ${{ steps.run_claude.outputs.exit-code }}
+          ERROR_CATEGORY: ${{ steps.classify_failure.outputs.error_category }}
+          ERROR_TYPE: ${{ steps.classify_failure.outputs.error_type }}
+          ERROR_RECOVERY: ${{ steps.classify_failure.outputs.error_recovery }}
+          OUTPUT_SUMMARY: ${{ steps.run_claude.outputs.final-message-summary }}
+          MODE: ${{ inputs.mode }}
+          RUN_URL: >-
+            ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        with:
+          script: |
+            const fs = require('fs');
+            let withRetry;
+            const retryPath = './.workflows-lib/.github/scripts/github-api-with-retry.js';
+            const localRetryPath = './.github/scripts/github-api-with-retry.js';
+            if (fs.existsSync(retryPath)) {
+              ({ withRetry } = require(retryPath));
+            } else if (fs.existsSync(localRetryPath)) {
+              ({ withRetry } = require(localRetryPath));
+            } else {
+              // Inline fallback: single attempt, no retry
+              withRetry = (fn) => fn();
+            }
+
+            const prNumber = parseInt(process.env.PR_NUMBER, 10);
+            if (!prNumber || prNumber <= 0) {
+              console.log('No valid PR number, skipping comment');
+              return;
+            }
+
+            const exitCode = process.env.EXIT_CODE || 'unknown';
+            const category = process.env.ERROR_CATEGORY || 'unknown';
+            const errorType = process.env.ERROR_TYPE || 'unknown';
+            const recovery = process.env.ERROR_RECOVERY || 'Check logs for details.';
+            const summary = process.env.OUTPUT_SUMMARY || 'No output captured';
+            const mode = process.env.MODE || 'unknown';
+            const runUrl = process.env.RUN_URL || '';
+
+            const marker = '<!-- claude-failure-notification -->';
+
+            const body = `${marker}
+            ## Claude ${mode} run failed
+
+            | Field | Value |
+            |-------|-------|
+            | Exit Code | \`${exitCode}\` |
+            | Error Category | \`${category}\` |
+            | Error Type | \`${errorType}\` |
+            | Run | [View logs](${runUrl}) |
+
+            ### Suggested Recovery
+
+            ${recovery}
+
+            ### What to do
+
+            1. Check the [workflow logs](${runUrl}) for detailed error output
+            2. If this is a configuration issue, update the relevant settings
+            3. If the error persists, consider adding the \`needs-human\` label for manual review
+            4. Re-run the workflow once the issue is resolved
+
+            <details>
+            <summary>Output summary</summary>
+
+            \`\`\`
+            ${summary.slice(0, 500)}
+            \`\`\`
+
+            </details>
+            `.trim().split('\n').map(l => l.trim()).join('\n');
+
+            // Check if we already have a failure comment
+            const { data: comments } = await withRetry(() =>
+              github.rest.issues.listComments({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: prNumber,
+                per_page: 100,
+              })
+            );
+
+            const existingComment = comments.find(c => c.body && c.body.includes(marker));
+
+            if (existingComment) {
+              await withRetry(() =>
+                github.rest.issues.updateComment({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  comment_id: existingComment.id,
+                  body,
+                })
+              );
+              console.log(`Updated existing failure comment: ${existingComment.html_url}`);
+            } else {
+              const { data: newComment } = await withRetry(() =>
+                github.rest.issues.createComment({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number: prNumber,
+                  body,
+                })
+              );
+              console.log(`Created failure comment: ${newComment.html_url}`);
+            }
