@@ -81,8 +81,7 @@ def _write_github_output(**fields: str) -> None:
     if not output_path:
         return
     with Path(output_path).open("a", encoding="utf-8") as handle:
-        for key, value in fields.items():
-            handle.write(f"{key}={value}\n")
+        handle.writelines(f"{key}={value}\n" for key, value in fields.items())
 
 
 def _acceptance_criteria(markdown: str) -> str:
@@ -944,7 +943,7 @@ def _changed_assertions(
     head: str,
     test_file: str,
     cwd: Path,
-    pr_body: str | None = None,  # noqa: ARG001
+    pr_body: str | None = None,
 ) -> list[str]:
     """Keep the legacy body argument without letting PR text waive tamper checks."""
     status = _git(["diff", "--name-status", f"{base}...{head}", "--", test_file], cwd)

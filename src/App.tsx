@@ -1,11 +1,60 @@
+import { useEffect, useState } from "react";
+
+import { NewGroup } from "./components/NewGroup";
+import { peopleCount, type Group } from "./lib/groups";
+import { loadGroups, saveGroups } from "./lib/storage";
+
+type Route = "home" | "new";
+
 /**
- * The home screen.
- *
- * Phase 0 ships only what exists: the product's promise and an honest empty
- * state. Creating a group is the first feature issue; until it lands there is
- * no button for it, because a button that does nothing is worse than none.
+ * Hash routes (`#/new`), so every screen works under the GitHub Pages
+ * sub-path without a server to rewrite URLs. Anything unrecognised is home,
+ * which always offers a next step.
  */
+function currentRoute(): Route {
+  return window.location.hash === "#/new" ? "new" : "home";
+}
+
+/** The app shell: picks the screen for the current hash. */
 export function App() {
+  const [route, setRoute] = useState<Route>(currentRoute);
+  const [groups, setGroups] = useState<Group[]>(loadGroups);
+
+  useEffect(() => {
+    const onHashChange = () => setRoute(currentRoute());
+    window.addEventListener("hashchange", onHashChange);
+    return () => window.removeEventListener("hashchange", onHashChange);
+  }, []);
+
+  function addGroup(group: Group) {
+    // Read storage again rather than trusting state, so a group saved from
+    // another tab is kept rather than overwritten. Newest first.
+    const next = [group, ...loadGroups()];
+    saveGroups(next);
+    setGroups(next);
+    window.location.hash = "#/";
+  }
+
+  return route === "new" ? <NewGroup onCreate={addGroup} /> : <Home groups={groups} />;
+}
+
+function NewGroupLink() {
+  return (
+    <a
+      href="#/new"
+      className={
+        "inline-flex min-h-11 items-center justify-center rounded-btn bg-accent px-5 " +
+        "text-ds-base font-semibold text-accent-contrast focus-visible:outline " +
+        "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+      }
+    >
+      New group
+    </a>
+  );
+}
+
+/** The home screen: the product's promise, then the groups saved on this device. */
+function Home({ groups }: { groups: Group[] }) {
   return (
     <main className="mx-auto flex min-h-screen max-w-lg flex-col gap-8 px-6 py-12">
       <header className="space-y-3">
@@ -17,16 +66,45 @@ export function App() {
         </p>
       </header>
 
-      <section
-        aria-labelledby="groups-heading"
-        data-testid="groups-empty"
-        className="rounded-card border border-default bg-surface p-card"
-      >
-        <h2 id="groups-heading" className="font-heading text-lg text-ink">
-          No groups yet
-        </h2>
-        <p className="mt-1 text-ds-sm text-muted">Groups you create will appear here.</p>
-      </section>
+      {groups.length === 0 ? (
+        <section
+          aria-labelledby="groups-heading"
+          data-testid="groups-empty"
+          className="rounded-card border border-default bg-surface p-card"
+        >
+          <h2 id="groups-heading" className="font-heading text-lg text-ink">
+            No groups yet
+          </h2>
+          <p className="mb-4 mt-1 text-ds-sm text-muted">
+            Start one for a trip, a flat or a dinner, and name the people who share its costs.
+          </p>
+          <NewGroupLink />
+        </section>
+      ) : (
+        <section aria-labelledby="groups-heading" className="flex flex-col gap-3">
+          <div className="flex items-center justify-between gap-4">
+            <h2 id="groups-heading" className="font-heading text-lg text-ink">
+              Your groups
+            </h2>
+            <NewGroupLink />
+          </div>
+          <ul
+            data-testid="groups-list"
+            className="divide-y divide-row rounded-card border border-default bg-surface"
+          >
+            {groups.map((group) => (
+              <li key={group.id} className="px-card py-3">
+                <p className="text-ds-base font-semibold text-ink">{group.name}</p>
+                <p className="text-ds-sm text-muted">
+                  <span>{peopleCount(group.people.length)}</span>
+                  <span aria-hidden="true"> · </span>
+                  <span>{group.currency}</span>
+                </p>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
     </main>
   );
 }
