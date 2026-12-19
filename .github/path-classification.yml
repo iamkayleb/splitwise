@@ -5,11 +5,14 @@ categories:
       - docs/**
       - "*.md"
       - README.md
+  # Fairshare is a Vite + React + TypeScript app. The .py files in scripts/,
+  # tools/ and .github/scripts/ are synced Workflows automation, not app code,
+  # and the repo has no pyproject.toml, tests or typed Python package, so the
+  # Python gate (ruff, mypy, pytest) has nothing meaningful to check. App
+  # checks run in ci.yml. Only a Python project manifest turns Python CI on.
   python-code:
     require-all: false
     paths:
-      - "**/*.py"
-      - src/trend_analysis/preset_data/**
       - pyproject.toml
       - requirements*.txt
   workflow-change:
