@@ -26,7 +26,10 @@
   },
 
   "routes": {
-    "enforced": [{ "path": "/", "name": "home", "auth": false }],
+    "enforced": [
+      { "path": "/", "name": "home", "auth": false },
+      { "path": "/#/new", "name": "new group", "auth": false }
+    ],
     "exempt": [],
     "$comment": [
       "Every screen a person can reach belongs in `enforced`. Adding a screen",

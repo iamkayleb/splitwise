@@ -1,10 +1,22 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { App } from "./App";
+import { loadGroups, saveGroups } from "./lib/storage";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  localStorage.clear();
+  window.location.hash = "";
+});
+
+function goTo(hash: string) {
+  act(() => {
+    window.location.hash = hash;
+    window.dispatchEvent(new HashChangeEvent("hashchange"));
+  });
+}
 
 describe("App", () => {
   it("states what the product does", () => {
@@ -12,8 +24,47 @@ describe("App", () => {
     expect(screen.getByRole("heading", { level: 1, name: /split shared costs/i })).toBeTruthy();
   });
 
-  it("shows the empty state when there are no groups", () => {
+  it("shows the empty state, with the way to start a group, when there are no groups", () => {
     render(<App />);
     expect(screen.getByRole("heading", { name: /no groups yet/i })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "New group" }).getAttribute("href")).toBe("#/new");
+  });
+
+  it("lists saved groups with how many people are in each", () => {
+    saveGroups([
+      {
+        id: "g1",
+        name: "Lagos trip",
+        currency: "NGN",
+        people: [
+          { id: "p1", name: "Ada" },
+          { id: "p2", name: "Bayo" },
+        ],
+      },
+    ]);
+    render(<App />);
+    expect(screen.queryByTestId("groups-empty")).toBeNull();
+    expect(screen.getByText("Lagos trip")).toBeTruthy();
+    expect(screen.getByText("2 people")).toBeTruthy();
+    expect(screen.getAllByRole("link", { name: "New group" })).toHaveLength(1);
+  });
+
+  it("shows the new-group screen at #/new and goes home after saving", () => {
+    window.location.hash = "#/new";
+    render(<App />);
+    expect(screen.getByRole("heading", { level: 1, name: "New group" })).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText("Group name"), { target: { value: "Flat" } });
+    fireEvent.change(screen.getByLabelText("Person 1"), { target: { value: "Dee" } });
+    fireEvent.change(screen.getByLabelText("Person 2"), { target: { value: "Eze" } });
+    fireEvent.click(screen.getByRole("radio", { name: /GBP/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Save group" }));
+    goTo("#/");
+
+    expect(window.location.hash).toBe("#/");
+    expect(screen.getByText("Flat")).toBeTruthy();
+    expect(loadGroups()).toMatchObject([
+      { name: "Flat", currency: "GBP", people: [{ name: "Dee" }, { name: "Eze" }] },
+    ]);
   });
 });
