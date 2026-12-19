@@ -76,7 +76,7 @@ def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 def parse_context_source_coverage(context_text: str) -> dict[str, Any] | None:
     """Read only the anchored builder inventory before untrusted CI material."""
-    sections = re.split(r"^## CI Information[ \t]*$", context_text, maxsplit=1, flags=re.M)
+    sections = re.split(r"^## CI Information[ \t]*$", context_text, maxsplit=1, flags=re.MULTILINE)
     if len(sections) != 2:
         return None
     preamble = sections[0]
@@ -420,7 +420,7 @@ def _verified_full_diff_changed_code(
     except UnicodeDecodeError:
         return False, ["full_diff_artifact:utf8_decode_failed"]
     # The builder stores one canonical trailing LF. Retain every earlier CR/LF byte.
-    canonical = artifact_text[:-1] if artifact_text.endswith("\n") else artifact_text
+    canonical = artifact_text.removesuffix("\n")
     if artifact.get("chars") != len(canonical) or not canonical:
         return False, ["full_diff_artifact:character_count_mismatch"]
     gaps: list[str] = []
