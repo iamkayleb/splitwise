@@ -1,6 +1,7 @@
 # Only the app is formatted. Everything synced from iamkayleb/Workflows keeps
 # its upstream formatting, or every template sync would show up as a diff.
 .github/
+.workflows-lib/
 .agents/
 agents/
 config/

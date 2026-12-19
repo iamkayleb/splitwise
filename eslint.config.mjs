@@ -6,8 +6,10 @@ import tseslint from "typescript-eslint";
 export default tseslint.config(
   {
     // Only the app is linted. The synced Workflows tooling under .github/,
-    // scripts/ and tools/ is owned and tested upstream.
+    // scripts/ and tools/ is owned and tested upstream. .workflows-lib/ is a
+    // checkout of Workflows that the agent runner places in the working tree.
     ignores: [
+      ".workflows-lib/**",
       "dist/**",
       "coverage/**",
       "test-results/**",
