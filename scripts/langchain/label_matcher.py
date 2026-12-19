@@ -5,13 +5,17 @@ Semantic label matching helpers for issue intake.
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from scripts.langchain import semantic_matcher
+try:
+    from scripts.langchain import semantic_matcher
+except ModuleNotFoundError:
+    import semantic_matcher
 
 
 @dataclass(frozen=True)
@@ -26,6 +30,7 @@ class LabelVectorStore:
     provider: str
     model: str
     labels: list[LabelRecord]
+    is_fallback: bool = False
 
 
 @dataclass(frozen=True)
@@ -136,28 +141,22 @@ _COMMON_STOPWORDS = {
 }
 _BUG_KEYWORDS = {
     "bug",
-    "bugs",
-    "buggy",
     "crash",
-    "crashes",
-    "crashed",
+    "panic",
     "error",
-    "errors",
+    "exception",
+    "traceback",
+    "stacktrace",
     "failure",
-    "failures",
     "broken",
     "regression",
     "defect",
 }
 _FEATURE_KEYWORDS = {
     "feature",
-    "features",
     "enhancement",
-    "enhancements",
     "request",
-    "requests",
     "improvement",
-    "improvements",
     "support",
     "add",
     "enable",
@@ -168,16 +167,39 @@ _FEATURE_PHRASES = {
 }
 _DOCS_KEYWORDS = {
     "doc",
-    "docs",
-    "documentation",
     "readme",
     "guide",
-    "guides",
     "example",
-    "examples",
     "tutorial",
-    "tutorials",
 }
+
+# Keep keyword matching explicit: all non-exact matches must appear here.
+_KEYWORD_ALIASES = {
+    "bug": frozenset({"bugs", "buggy"}),
+    "crash": frozenset({"crashed", "crashes", "crashing"}),
+    "defect": frozenset({"defects"}),
+    "doctor": frozenset({"doctors"}),
+    "doc": frozenset({"docs", "document", "documentation"}),
+    "enhancement": frozenset({"enhance", "enhancements"}),
+    "error": frozenset({"errors"}),
+    "example": frozenset({"examples"}),
+    "exception": frozenset({"exceptions"}),
+    "failure": frozenset({"failures"}),
+    "feature": frozenset({"features"}),
+    "guide": frozenset({"guides"}),
+    "improvement": frozenset({"improve", "improvements"}),
+    "panic": frozenset({"panicking", "panics"}),
+    "regression": frozenset({"regressions"}),
+    "request": frozenset({"requests"}),
+    "tutorial": frozenset({"tutorials"}),
+}
+_KEYWORD_ALIAS_TO_CANONICAL = {
+    variant: canonical
+    for canonical, aliases in _KEYWORD_ALIASES.items()
+    for variant in aliases | {canonical}
+}
+
+logger = logging.getLogger(__name__)
 
 
 def _normalize_label(name: str) -> str:
@@ -262,6 +284,7 @@ def build_label_vector_store(
 
     resolved = client_info or semantic_matcher.get_embedding_client(model=model)
     if resolved is None:
+        logger.info("No embedding provider available for label matching.")
         return None
 
     try:
@@ -272,10 +295,17 @@ def build_label_vector_store(
     texts = [_label_text(label) for label in label_records]
     metadatas = [{"name": label.name, "description": label.description} for label in label_records]
     store = FAISS.from_texts(texts, resolved.client, metadatas=metadatas)
+    logger.info(
+        "Label matcher embedding provider=%s model=%s is_fallback=%s",
+        resolved.provider,
+        resolved.model,
+        resolved.is_fallback,
+    )
     return LabelVectorStore(
         store=store,
         provider=resolved.provider,
         model=resolved.model,
+        is_fallback=resolved.is_fallback,
         labels=label_records,
     )
 
@@ -326,12 +356,9 @@ def _exact_short_label_match(label_store: LabelVectorStore, query: str) -> Label
 def _token_matches_keyword(token: str, keyword: str) -> bool:
     if token == keyword:
         return True
-    # Only allow prefix matching for tokens >= 4 chars to avoid false positives
-    # from short tokens like "d" matching "defect" or "a" matching "add"
-    if len(token) >= 4 and token.startswith(keyword):
-        return True
-    # Check if keyword starts with token (both must be >= 4 chars)
-    return len(token) >= 4 and len(keyword) >= 4 and keyword.startswith(token)
+    token_canonical = _KEYWORD_ALIAS_TO_CANONICAL.get(token)
+    keyword_canonical = _KEYWORD_ALIAS_TO_CANONICAL.get(keyword)
+    return token_canonical is not None and token_canonical == keyword_canonical
 
 
 def _keyword_match_score(label: LabelRecord, query: str) -> float | None:
@@ -343,7 +370,7 @@ def _keyword_match_score(label: LabelRecord, query: str) -> float | None:
     # Only match on significant tokens, excluding common stopwords
     significant_tokens = tokens - _COMMON_STOPWORDS
 
-    # Score overlap against the complete label name. A generic word such as
+    # Score overlap against the complete label name.  A generic word such as
     # "agent" must not make every agent-related label look like a 95% match.
     label_name_tokens = _tokenize(label.name) - _IGNORED_LABEL_TOKENS
     overlap = label_name_tokens.intersection(significant_tokens)
