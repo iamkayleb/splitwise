@@ -1,0 +1,94 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import type { Group } from "./groups";
+import { loadGroups, saveGroups, STORAGE_KEY } from "./storage";
+
+const lagos: Group = {
+  id: "g1",
+  name: "Lagos trip",
+  currency: "NGN",
+  people: [
+    { id: "p1", name: "Ada" },
+    { id: "p2", name: "Bayo" },
+    { id: "p3", name: "Chi" },
+  ],
+};
+
+const flat: Group = {
+  id: "g2",
+  name: "Flat",
+  currency: "GBP",
+  people: [
+    { id: "p4", name: "Dee" },
+    { id: "p5", name: "Eze" },
+  ],
+};
+
+afterEach(() => {
+  localStorage.clear();
+  vi.restoreAllMocks();
+});
+
+describe("storage", () => {
+  it("[AC-5] loads saved groups back equal", () => {
+    saveGroups([lagos, flat]);
+    expect(loadGroups()).toEqual([lagos, flat]);
+  });
+
+  it('[AC-5] writes { "version": 1, "groups": [...] } under the key "fairshare"', () => {
+    saveGroups([lagos]);
+    const raw = localStorage.getItem(STORAGE_KEY);
+    expect(STORAGE_KEY).toBe("fairshare");
+    expect(JSON.parse(raw ?? "null")).toEqual({ version: 1, groups: [lagos] });
+  });
+
+  it("[AC-5] loads a missing key as an empty list", () => {
+    expect(loadGroups()).toEqual([]);
+  });
+
+  it("[AC-5] loads invalid JSON as an empty list without throwing", () => {
+    localStorage.setItem(STORAGE_KEY, "{not json");
+    expect(() => loadGroups()).not.toThrow();
+    expect(loadGroups()).toEqual([]);
+  });
+
+  it.each([0, 2, "1", null, undefined])(
+    "[AC-5] loads a stored version of %j as an empty list",
+    (version) => {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({ version, groups: [lagos] }));
+      expect(loadGroups()).toEqual([]);
+    },
+  );
+
+  it("loads data of the wrong shape as an empty list", () => {
+    for (const value of ["[]", "null", "42", '{"version":1}', '{"version":1,"groups":{}}']) {
+      localStorage.setItem(STORAGE_KEY, value);
+      expect(loadGroups(), value).toEqual([]);
+    }
+  });
+
+  it("drops a stored group that is not the shape this version writes", () => {
+    const broken = { ...lagos, id: "g3", currency: "JPY" };
+    const noPeople = { id: "g4", name: "x", currency: "USD" };
+    localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({ version: 1, groups: [lagos, broken, noPeople, flat] }),
+    );
+    expect(loadGroups()).toEqual([lagos, flat]);
+  });
+
+  it("loads as an empty list when the browser refuses to read storage", () => {
+    vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+      throw new Error("SecurityError");
+    });
+    expect(loadGroups()).toEqual([]);
+  });
+
+  it("lets a failed write surface, so the screen can say the group was not saved", () => {
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new Error("QuotaExceededError");
+    });
+    expect(() => saveGroups([lagos])).toThrow("QuotaExceededError");
+  });
+});

@@ -1,0 +1,80 @@
+import type { Group, Person } from "./groups";
+import { isCurrency } from "./money";
+
+/**
+ * The only module that reaches browser storage.
+ *
+ * Everything is kept under one localStorage key, as
+ * `{ "version": 1, "groups": [...] }`. The version is there so a later change
+ * to the shape can recognise, and migrate, what an earlier version saved.
+ *
+ * Loading never throws. Storage that is missing, unreadable, not JSON or from a
+ * version this code does not know loads as no groups, because a home screen
+ * that crashes on bad data leaves a person with nothing to do about it.
+ */
+
+export const STORAGE_KEY = "fairshare";
+export const STORAGE_VERSION = 1;
+
+type Stored = { version: typeof STORAGE_VERSION; groups: Group[] };
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isPerson(value: unknown): value is Person {
+  return isRecord(value) && typeof value.id === "string" && typeof value.name === "string";
+}
+
+function isGroup(value: unknown): value is Group {
+  return (
+    isRecord(value) &&
+    typeof value.id === "string" &&
+    typeof value.name === "string" &&
+    isCurrency(value.currency) &&
+    Array.isArray(value.people) &&
+    value.people.every(isPerson)
+  );
+}
+
+function storage(): Storage | null {
+  try {
+    return globalThis.localStorage ?? null;
+  } catch {
+    // Some browsers throw on access when storage is disabled.
+    return null;
+  }
+}
+
+export function loadGroups(): Group[] {
+  let raw: string | null;
+  try {
+    raw = storage()?.getItem(STORAGE_KEY) ?? null;
+  } catch {
+    return [];
+  }
+  if (raw === null) return [];
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return [];
+  }
+
+  if (!isRecord(parsed) || parsed.version !== STORAGE_VERSION) return [];
+  if (!Array.isArray(parsed.groups)) return [];
+  // A group that is not the shape this version writes cannot be shown safely.
+  return parsed.groups.filter(isGroup);
+}
+
+/**
+ * Throws when the browser refuses to store (storage disabled or full), so the
+ * screen that asked can tell the person their group was not saved.
+ */
+export function saveGroups(groups: Group[]): void {
+  const target = storage();
+  if (!target) throw new Error("This browser is not letting Fairshare save anything.");
+  const data: Stored = { version: STORAGE_VERSION, groups };
+  target.setItem(STORAGE_KEY, JSON.stringify(data));
+}
