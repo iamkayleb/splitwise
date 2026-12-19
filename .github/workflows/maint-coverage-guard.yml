@@ -24,12 +24,21 @@ jobs:
       proceed: ${{ steps.check.outputs.proceed || 'true' }}
       remaining: ${{ steps.check.outputs.remaining || '' }}
     steps:
-      - name: Checkout retry helpers
-        uses: actions/checkout@v7
+      # Mint GitHub App token early to use for API calls (avoids rate limits)
+      - name: Mint GitHub App Token
+        id: app_token
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3
+        continue-on-error: true
         with:
+          client-id: ${{ secrets.WORKFLOWS_APP_ID || '0' }}
+          private-key: ${{ secrets.WORKFLOWS_APP_PRIVATE_KEY || 'dummy' }}
+
+      - name: Checkout retry helpers
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          token: ${{ steps.app_token.outputs.token || github.token }}
           sparse-checkout: |
             .github/actions/setup-api-client
-            .github/actions/artifact-cache
             .github/scripts/error_classifier.js
             .github/scripts/github-api-with-retry.js
             .github/scripts/token_load_balancer.js
@@ -59,7 +68,7 @@ jobs:
 
       - name: Check API quota
         id: check
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
           # Higher threshold than orchestrator (1000) so keepalive runs first
           RATE_LIMIT_THRESHOLD: '2000'
@@ -114,16 +123,22 @@ jobs:
       ${{ needs.rate-limit-check.outputs.proceed == 'true' }}
     runs-on: ubuntu-latest
     steps:
-      # ONE checkout of the whole repository. A second `actions/checkout` with `sparse-checkout` into the same workspace re-applies a
-      # sparse set and removes everything outside it, including `tools/coverage_guard.py`, which `Run coverage guard` runs: the guard
-      # failed with "can't open file tools/coverage_guard.py" on its first run after the artifact fixes. The full checkout already
-      # carries `.github/actions/artifact-cache` and the retry helpers under `.github/scripts/`.
+      # Mint GitHub App token early to use for API calls (avoids rate limits)
+      - name: Mint GitHub App Token
+        id: app_token
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3
+        continue-on-error: true
+        with:
+          client-id: ${{ secrets.WORKFLOWS_APP_ID || '0' }}
+          private-key: ${{ secrets.WORKFLOWS_APP_PRIVATE_KEY || 'dummy' }}
+          owner: ${{ github.repository_owner }}
+
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Locate latest Gate workflow run
         id: discover
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           script: |
@@ -407,15 +422,12 @@ jobs:
 
       - name: Download coverage trend artifact
         if: ${{ steps.discover.outputs.trend_artifact_name }}
-        id: coverage-trend-cache
-        uses: ./.github/actions/artifact-cache
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          cache-key-base: gate-coverage-trend-${{ steps.discover.outputs.run_id }}
-          window-resolution: weekly
-          artifact-name: ${{ steps.discover.outputs.trend_artifact_name }}
-          artifact-path: coverage_artifacts/trend
-          producer-run-id: ${{ steps.discover.outputs.run_id }}
-          fail-fast: 'true'
+          name: ${{ steps.discover.outputs.trend_artifact_name }}
+          run-id: ${{ steps.discover.outputs.run_id }}
+          path: coverage_artifacts/trend
+          github-token: ${{ secrets.GITHUB_TOKEN }}
 
       # Each immutable cache saves the accumulated history after this guard run.
       # Restore the newest repository history, independently of the producer run.
@@ -431,15 +443,12 @@ jobs:
 
       - name: Download coverage payload artifact
         if: ${{ steps.discover.outputs.coverage_artifact_name }}
-        id: coverage-payload-cache
-        uses: ./.github/actions/artifact-cache
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          cache-key-base: gate-coverage-${{ steps.discover.outputs.run_id }}
-          window-resolution: weekly
-          artifact-name: ${{ steps.discover.outputs.coverage_artifact_name }}
-          artifact-path: coverage_artifacts/payload
-          producer-run-id: ${{ steps.discover.outputs.run_id }}
-          fail-fast: 'true'
+          name: ${{ steps.discover.outputs.coverage_artifact_name }}
+          run-id: ${{ steps.discover.outputs.run_id }}
+          path: coverage_artifacts/payload
+          github-token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Run coverage guard
         if: ${{ steps.discover.outputs.run_id }}
@@ -557,6 +566,7 @@ jobs:
         with:
           path: coverage_artifacts/history
           key: ${{ steps.coverage-trend-history-cache.outputs.cache-primary-key }}
+
 
   # A SKIPPED GUARD USED TO BE INDISTINGUISHABLE FROM A PASSING ONE. `guard` is gated on the
   # rate-limit job, so when quota is low the job is skipped and the WORKFLOW IS GREEN with nothing

@@ -46,57 +46,6 @@ This document describes all labels that trigger automated workflows or affect CI
 
 ---
 
-### Retired label names
-
-`agents:max-parallel:<K>` is retired and documentation-only. It has never been
-implemented; use `agents:max-runs:<K>` to cap concurrent keepalive runs instead; use
-the PR's `max_iterations` setting to limit the total round budget.
-`agent:codex-invite` is also retired; use the generic `agent:<name>-invite`
-mechanism when an invite-mode bridge is explicitly needed.
-`agent:aider` is retired (2026-11-11): the Aider agent was removed from the fleet and no runner
-or registry entry exists for it.
-
----
-
-## Routing Labels
-
-These decide which lane picks work up. `backlog.classify()` reads them in a fixed
-precedence chain — `cross_repo` > `epic` > `codemod` > `runtime_ac` > `testgen` >
-`mechanical` > `implement` — so a label here is not cosmetic: it selects the
-dispatch path.
-
-They are synced from `.github/labels-core.yml` by Maint 69. They are deliberately
-NOT in `.github/labels.yml`, which Maint 69 does not sync.
-
-Documented 2026-08-22. They were created by hand across 12 repos on 2026-08-20 and
-appeared in no inventory, so a freshly-onboarded consumer received 41 labels and
-none that route work. Found while onboarding `stranske/Orchestrator`.
-
-### `refactor`
-Mechanical or codemod-style change. Routes to the codemod lane.
-
-### `cross-repo`
-A coordinated change spanning several fleet repos. Highest precedence in the chain,
-because a cross-repo change mislabelled as anything else loses its coordination.
-
-### `epic`
-A parent issue decomposed into children. Note the parent/child distinction: a title
-matching `[Epic #NNN]` is a CHILD and falls through to ordinary handling; only the
-`[epic]` parent is treated as a container.
-
-### `testgen`
-Test generation or coverage work. Routes to the testgen lane.
-
-### `runtime-ac`
-Acceptance criteria that must be verified by executing the runtime, not by reading
-the diff. Consumed by the closer's runtime-AC gate rather than the opener.
-
-### `tracker:durable`
-A permanently-open tracker: an issue designed never to close (dashboards, health
-reports, sync-failure trackers). Excluded from open-issue backlog counts, so a
-standing tracker cannot masquerade as unfinished work. Durability is inferred from
-recurrence across repos and reconciled by `issue_readiness.reconcile_durable`.
-
 ## Autofix Labels
 
 ### `autofix`
@@ -193,14 +142,14 @@ recurrence across repos and reconciled by `issue_readiness.reconcile_durable`.
 
 **Effect:**
 1. Identifies Cursor as the intended route in registry-aware automation
-2. Dispatches the `run-cursor` consumer PR keepalive job in `agents-81-gate-followups.yml`
+2. On PRs, dispatches the `run-cursor` consumer keepalive job in `agents-81-gate-followups.yml`
 3. Branch prefix `cursor/issue-<number>` is reserved for Cursor work (see `.github/agents/registry.yml`)
 
 **Prerequisites:**
 - Repository has a valid `CURSOR_API_KEY` secret (per `.github/agents/registry.yml`)
 - Issue or PR should have clear requirements
 
-**Workflow:** `agents-81-gate-followups.yml` dispatches `reusable-cursor-run.yml` after registry-backed routing and secret preflight succeed.
+**Workflow:** On PRs, `agents-81-gate-followups.yml` dispatches `reusable-cursor-run.yml` after registry-backed routing and secret preflight succeed.
 
 ---
 
@@ -212,14 +161,14 @@ recurrence across repos and reconciled by `issue_readiness.reconcile_durable`.
 
 **Effect:**
 1. Identifies Muse as the intended route in registry-aware automation
-2. Dispatches the `run-muse` consumer PR keepalive job in `agents-81-gate-followups.yml`
+2. On PRs, dispatches the `run-muse` consumer keepalive job in `agents-81-gate-followups.yml`
 3. Branch prefix `muse/issue-<number>` is reserved for Muse work (see `.github/agents/registry.yml`)
 
 **Prerequisites:**
 - Repository has a valid `META_API_KEY` secret (per `.github/agents/registry.yml`)
 - Issue or PR should have clear requirements
 
-**Workflow:** `agents-81-gate-followups.yml` dispatches `reusable-muse-run.yml` after registry-backed routing and secret preflight succeed.
+**Workflow:** On PRs, `agents-81-gate-followups.yml` dispatches `reusable-muse-run.yml` after registry-backed routing and secret preflight succeed.
 
 ---
 
@@ -231,13 +180,13 @@ recurrence across repos and reconciled by `issue_readiness.reconcile_durable`.
 
 **Effect:**
 1. Identifies Gemini as the intended route in registry-aware automation
-2. Dispatches the `run-gemini` consumer PR keepalive job in `agents-81-gate-followups.yml`
+2. On PRs, dispatches the `run-gemini` consumer keepalive job in `agents-81-gate-followups.yml`
 3. Branch prefix `gemini/issue-<number>` is reserved for Gemini work
 
 **Prerequisites:**
 - Repository has a valid `GEMINI_OAUTH_CREDS` secret, the owner's Gemini subscription login (per `.github/agents/registry.yml`); hosted gemini never uses an API key
 
-**Workflow:** `agents-81-gate-followups.yml` dispatches `reusable-gemini-run.yml` after registry-backed routing and secret preflight succeed.
+**Workflow:** On PRs, `agents-81-gate-followups.yml` dispatches `reusable-gemini-run.yml` after registry-backed routing and secret preflight succeed.
 
 ---
 
@@ -267,23 +216,19 @@ recurrence across repos and reconciled by `issue_readiness.reconcile_durable`.
 
 **Applies to:** Pull Requests
 
-**Trigger:** Topology-dependent:
-
-- Consolidated consumer (`agents-81-gate-followups.yml`): the label is a recovery marker and does not trigger a retry by itself
-- Root/non-consolidated (`agents-keepalive-loop.yml`): a `pull_request:labeled` event triggers a forced retry
+**Trigger:** Recovery marker only; applying the label does not trigger a retry by itself
 
 **Effect:**
-1. Records that a retry was requested in both topologies
-2. Consolidated consumer: does not set `force_retry` or remove recovery labels merely by being applied
-3. Root/non-consolidated: sets `force_retry=true` and attempts to remove both `agent:retry` and `agent:rate-limited`
+1. Records that a retry was requested
+2. Does not set `force_retry` or remove recovery labels merely by being applied
 
 **Prerequisites:**
 - PR has a concrete `agent:codex` or `agent:claude` label so a runner can be re-dispatched
 - PR has `agents:keepalive`
 
-**Recovery:** In a consolidated consumer, force a bounded retry by manually dispatching `agents-81-gate-followups.yml` with `pr_number=<PR>` and `force_retry=true`; after the run is confirmed, remove stale recovery labels manually if they remain. In the root/non-consolidated topology, applying `agent:retry` invokes the label handler automatically.
+**Recovery:** Force a bounded retry by manually dispatching `agents-81-gate-followups.yml` with `pr_number=<PR>` and `force_retry=true`; after the run is confirmed, remove stale recovery labels manually if they remain.
 
-**Workflow:** `agents-81-gate-followups.yml` accepts the explicit `force_retry` dispatch input for consolidated consumers. `.github/workflows/agents-keepalive-loop.yml` implements label-driven retry and cleanup for the root/non-consolidated topology.
+**Workflow:** `agents-81-gate-followups.yml` accepts the explicit `force_retry` dispatch input; no Workflows-local fallback is attempted.
 
 ---
 
@@ -292,9 +237,6 @@ recurrence across repos and reconciled by `issue_readiness.reconcile_durable`.
 **Applies to:** Pull Requests
 
 **Trigger:** Set by the keepalive loop from persisted provider rate-limit completions, or during GitHub API quota backoff
-
-Provider classification requires a quota or HTTP 429 signal. Retry timing alone
-(for example, "Connection reset. Try again in 30 seconds.") does not set this label.
 
 **Effect:**
 1. Marks the PR as currently backed off due to API/runner rate limits
@@ -664,9 +606,9 @@ when the Orchestrator router starts the work on the owner's machine (`router.cho
 **Trigger:** Read during keepalive evaluation
 
 **Effect:**
-1. Caps concurrent keepalive runs for a PR; it does not limit the total round budget.
+1. Caps how many keepalive rounds a PR may run.
 2. `agents:max-runs:0` is an explicit hold and prevents dispatch.
-3. Supported nonzero values are `K = 1–5`. Values above 5 are clamped to an effective cap of 5 by the keepalive loop; `max_iterations` controls total rounds.
+3. Values `K >= 1` are enforced by the keepalive loop when it evaluates the PR.
 
 **Consumer:** `.github/scripts/keepalive_gate.js` parses the prefix, and
 `.github/scripts/keepalive_loop.js` enforces the zero-run hold alongside
@@ -783,15 +725,15 @@ Agents 81 is the active local guarded merge route.
 1. Records that an issue has active belt work in progress.
 2. In the standard consumer flow, is cleared by Agents 81 after it successfully merges the linked PR.
 3. Is cleared by Agents 73 when that callable-only recovery path merges the linked completed PR.
-4. Is reclaimed by the Health 40 sweep after 24 hours when the issue has no linked open or
-   merged PR; the sweep writes a timestamp-bearing reclaim-intent comment before removing the
-   label, so an interrupted mutation cannot create an unaudited release.
+4. Is reclaimed by the periodic keepalive sweep after 24 hours when the issue has no linked
+   open or merged PR; the sweep writes a timestamp-bearing reclaim-intent comment before
+   removing the label.
 
 **Consumers:** `.github/workflows/agents-71-codex-belt-dispatcher.yml`,
 `.github/workflows/agents-72-codex-belt-worker.yml`,
-`.github/workflows/health-40-sweep.yml`, and the callable-only
-`.github/workflows/agents-73-codex-belt-conveyor.yml` recovery component. The claim and reclaim
-paths share the timeout in `.github/scripts/belt_claim_reclaim.js`.
+`.github/workflows/agents-keepalive-sweep.yml`, and the callable-only
+`.github/workflows/agents-73-codex-belt-conveyor.yml` recovery component. The claim-reclaim
+window is shared through `.github/scripts/belt_claim_reclaim.js`.
 
 ---
 
@@ -922,5 +864,5 @@ To add new label-triggered functionality:
 
 *Last updated: September 22, 2026*
 
-> **Source of truth.** This file is the canonical Workflows-local label inventory. The consumer-specific inventory lives at `templates/consumer-repo/docs/LABELS.md` and is synced via `.github/sync-manifest.yml` (`templates/consumer-repo/docs/LABELS.md` → `docs/LABELS.md`).
+> **Source of truth.** This file is the canonical consumer label inventory. It is synced to every supported consumer repository via `.github/sync-manifest.yml` (`templates/consumer-repo/docs/LABELS.md` → `docs/LABELS.md`); changes here propagate on the next scheduled sync.
 *Source of truth: Workflows repository*

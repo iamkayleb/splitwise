@@ -20,7 +20,7 @@ jobs:
     steps:
       - name: Mint GitHub App token
         id: app_token
-        uses: actions/create-github-app-token@v3
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3
         continue-on-error: true
         with:
           client-id: ${{ secrets.WORKFLOWS_APP_ID || '0' }}
@@ -28,7 +28,7 @@ jobs:
           owner: ${{ github.repository_owner }}
 
       - name: Checkout workflow helpers
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           token: ${{ steps.app_token.outputs.token || github.token }}
           sparse-checkout: |
@@ -60,18 +60,11 @@ jobs:
           app_2_id: ${{ secrets.APP_2_ID }}
           app_2_private_key: ${{ secrets.APP_2_PRIVATE_KEY }}
 
-      - name: Dispatch autofix workflow
-        uses: actions/github-script@v9
+      - name: Acknowledge consolidated autofix handling
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
           github-token: ${{ steps.app_token.outputs.token || github.token }}
           script: |
-            const { createTokenAwareRetry } = require('./.github/scripts/github-api-with-retry.js');
-            const { withRetry } = await createTokenAwareRetry({
-              github,
-              core,
-              task: 'dispatch-autofix-loop',
-            });
-
             const payload = context.payload.client_payload || {};
             const prNumber = Number(payload.pr_number);
             const gateRunId = String(payload.gate_run_id || '');
@@ -84,25 +77,9 @@ jobs:
               core.setFailed('Missing gate_run_id in payload');
               return;
             }
-            const owner = context.repo.owner;
-            const repo = context.repo.repo;
-            const defaultBranch = context.payload.repository?.default_branch || 'main';
-            const ref = `refs/heads/${defaultBranch}`;
-            try {
-              await withRetry((client) =>
-                client.request('POST /repos/{owner}/{repo}/actions/workflows/{workflow_id}/dispatches', {
-                  owner,
-                  repo,
-                  workflow_id: 'agents-autofix-loop.yml',
-                  ref,
-                  inputs: {
-                    gate_run_id: gateRunId,
-                    pr_number: String(prNumber),
-                    head_sha: headSha,
-                  },
-                })
-              );
-              core.info(`Triggered agents-autofix-loop for PR #${prNumber} (Gate run ${gateRunId}).`);
-            } catch (error) {
-              core.setFailed(`Failed to dispatch autofix workflow: ${error.message}`);
-            }
+            const shaNote = headSha ? `, headSha=${headSha}` : '';
+            const trace = `gateRunId=${gateRunId}${shaNote}`;
+            const message =
+              `Autofix for PR #${prNumber} is handled by agents-81-gate-followups ` +
+              `via Gate workflow_run (${trace}).`;
+            core.info(message);

@@ -1,0 +1,37 @@
+# App CI: lint, format, type check and unit tests for the Vite + React app.
+#
+# This is the one consumer-template file this repo deliberately changes. The
+# template's ci.yml runs Python CI, and this app is TypeScript, so it calls the
+# shared Node reusable instead: same Workflows repo, same "thin caller" pattern.
+#
+# Browser checks (Playwright specs and design conformance) run in
+# ui-acceptance.yml, not here.
+#
+# No top-level `permissions:` block and no `secrets: inherit`: the reusable
+# declares its own permissions, and it needs no secrets to lint and test.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  node:
+    name: App CI
+    uses: iamkayleb/Workflows/.github/workflows/reusable-11-ci-node.yml@main
+    with:
+      node-version: '20'
+      package-manager: pnpm
+      lint: true
+      format_check: true
+      typecheck: true
+      tests: true
+      test-runner: vitest
+      coverage: true

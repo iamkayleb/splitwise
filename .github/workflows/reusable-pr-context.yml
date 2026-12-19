@@ -106,10 +106,6 @@ permissions:
   contents: read
   pull-requests: read
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
   fetch:
     name: Fetch PR Context
@@ -139,30 +135,17 @@ jobs:
 
     steps:
       - name: Checkout (for scripts)
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: |
             .github/scripts
-            .github/actions/setup-api-client
           sparse-checkout-cone-mode: false
-
-      - name: Setup API client
-        uses: ./.github/actions/setup-api-client
-        with:
-          # named inputs, not the whole secrets context (see #3185)
-          github_token: ${{ github.token }}
-          owner_pr_pat: ${{ secrets.OWNER_PR_PAT }}
-          workflows_app_id: ${{ secrets.WORKFLOWS_APP_ID }}
-          workflows_app_private_key: ${{ secrets.WORKFLOWS_APP_PRIVATE_KEY }}
-
-
-
 
       - name: Generate App Token
         id: app_token
         # Use continue-on-error to handle missing secrets gracefully
         continue-on-error: true
-        uses: actions/create-github-app-token@v3
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3
         with:
           client-id: ${{ secrets.WORKFLOWS_APP_ID }}
           private-key: ${{ secrets.WORKFLOWS_APP_PRIVATE_KEY }}
@@ -187,7 +170,7 @@ jobs:
 
       - name: Fetch PR Context via GraphQL
         id: context
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
           github-token: ${{ steps.token.outputs.token }}
           script: |
@@ -222,7 +205,7 @@ jobs:
               core.setOutput('labels_json', JSON.stringify(pr.labels));
               core.setOutput(
                 'has_agent_label',
-                pr.hasAnyLabel(['agent:codex', 'agent:claude', 'agent:auto', 'agent:copilot', 'agents:keepalive'])
+                pr.hasAnyLabel(['agent:codex', 'agent:copilot', 'agents:keepalive'])
               );
               core.setOutput('has_keepalive_label', pr.hasLabel('agents:keepalive'));
 

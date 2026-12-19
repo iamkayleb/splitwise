@@ -124,11 +124,22 @@ jobs:
           expected-actions: opened,reopened,synchronize,ready_for_review,labeled,unlabeled
           custom-predicate: pull_request
 
+      # Mint GitHub App token early to use for API calls (avoids rate limits)
+      - name: Mint GitHub App Token
+        if: steps.eligibility.outputs.should-run == 'true'
+        id: app_token
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3
+        continue-on-error: true
+        with:
+          client-id: ${{ secrets.WORKFLOWS_APP_ID || '0' }}
+          private-key: ${{ secrets.WORKFLOWS_APP_PRIVATE_KEY || 'dummy' }}
+          owner: ${{ github.repository_owner }}
+
       - name: Checkout base ref for safety validation
         if: >-
           steps.eligibility.outputs.should-run == 'true' &&
           github.event_name == 'pull_request_target'
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.base.sha }}
           sparse-checkout-cone-mode: false
@@ -209,7 +220,7 @@ jobs:
         if: >-
           steps.eligibility.outputs.should-run == 'true' &&
           github.event_name == 'pull_request_target'
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
           script: |
             const path = require('path');
@@ -227,7 +238,7 @@ jobs:
         if: >-
           steps.eligibility.outputs.should-run == 'true' &&
           github.event_name == 'pull_request'
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout-cone-mode: false
           sparse-checkout: |
@@ -241,7 +252,6 @@ jobs:
             .github/scripts/node_modules/minimatch/**
             .github/scripts/token_load_balancer.js
             .github/workflows/agents-guard.yml
-
       - name: Check API client action (head)
         if: >-
           steps.eligibility.outputs.should-run == 'true' &&
@@ -302,12 +312,10 @@ jobs:
           app_1_private_key: ${{ secrets.APP_1_PRIVATE_KEY }}
           app_2_id: ${{ secrets.APP_2_ID }}
           app_2_private_key: ${{ secrets.APP_2_PRIVATE_KEY }}
-
-
       - name: Evaluate protected file changes
         if: steps.eligibility.outputs.should-run == 'true'
         id: evaluate
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
           script: |
             const fs = require('fs');
@@ -343,7 +351,7 @@ jobs:
             ) {
               for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
                 try {
-                    return await withRetry((client) => fn(client));
+                  return await withRetry((client) => fn(client));
                 } catch (error) {
                   const status = error?.status || error?.response?.status;
                   const headers = error?.response?.headers || {};
@@ -651,26 +659,24 @@ jobs:
         if: >-
           steps.eligibility.outputs.should-run == 'true' &&
           steps.evaluate.outputs.blocked == 'true'
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
           COMMENT_BODY_B64: ${{ steps.evaluate.outputs.comment_body_b64 }}
           COMMENT_MARKER: ${{ steps.evaluate.outputs.marker }}
         with:
           script: |
+            const path = require('path');
+            const workspace = process.env.GITHUB_WORKSPACE || process.cwd();
+            const guardPath = path.resolve(workspace, '.github/scripts/agents-guard.js');
+            const gh = github;
             const { createTokenAwareRetry } = require('./.github/scripts/github-api-with-retry.js');
-            const { github: api, withRetry, paginateWithRetry } = await createTokenAwareRetry({
-              github,
+            const { withRetry, paginateWithRetry } = await createTokenAwareRetry({
+              github: gh,
               core,
               env: process.env,
               task: 'agents-guard',
               capabilities: ['issues:read', 'issues:write'],
             });
-            github = api;
-
-            const path = require('path');
-            const workspace = process.env.GITHUB_WORKSPACE || process.cwd();
-            const guardPath = path.resolve(workspace, '.github/scripts/agents-guard.js');
-            const gh = github;
 
             let defaultMarker = '<!-- agents-guard-marker -->';
             try {
@@ -693,7 +699,7 @@ jobs:
             ) {
               for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
                 try {
-                  return await fn();
+                  return await withRetry(fn);
                 } catch (error) {
                   const status = error?.status || error?.response?.status;
                   const headers = error?.response?.headers || {};
@@ -760,12 +766,15 @@ jobs:
             const { owner, repo } = context.repo;
 
             const existingComments = await withApiRetry(
-              () => gh.paginate(gh.rest.issues.listComments, {
-                owner,
-                repo,
-                issue_number: prNumber,
-                per_page: 100,
-              }),
+              () => paginateWithRetry(
+                gh.rest.issues.listComments,
+                {
+                  owner,
+                  repo,
+                  issue_number: prNumber,
+                  per_page: 100,
+                }
+              ),
               { label: 'list guard comments' },
             );
 
@@ -775,7 +784,7 @@ jobs:
             if (alreadyPosted) {
               if (alreadyPosted.body !== markedBody) {
                 await withApiRetry(
-                  () => gh.rest.issues.updateComment({
+                  (client) => client.rest.issues.updateComment({
                     owner,
                     repo,
                     comment_id: alreadyPosted.id,
@@ -788,7 +797,7 @@ jobs:
             }
 
             await withApiRetry(
-              () => gh.rest.issues.createComment({
+              (client) => client.rest.issues.createComment({
                 owner,
                 repo,
                 issue_number: prNumber,
@@ -807,7 +816,7 @@ jobs:
         if: >-
           always() && (github.event_name == 'pull_request_target' ||
           github.event.pull_request.head.repo.full_name == github.repository)
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
           ELIGIBLE: ${{ steps.eligibility.outputs.should-run }}
           EVALUATE_OUTCOME: ${{ steps.evaluate.outcome }}

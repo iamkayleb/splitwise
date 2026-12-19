@@ -1,6 +1,14 @@
 # Gate orchestrates CI enforcement for pull requests. The final `summary`
 # job aggregates artifacts, computes coverage deltas, publishes the commit
 # status, and maintains the consolidated PR comment.
+#
+# Fresh-consumer bootstrap note:
+# This expanded Gate is not yet safe to seed into brand-new consumer repos.
+# sync_mode: create_only only protects repos that already have a Gate file; a
+# repo missing pr-00-gate.yml can still receive this template on first sync.
+# Fresh consumers should start from stranske/Template or another known-green
+# deployed consumer Gate, then upgrade after issue #2158 proves this expanded
+# detect-output version no longer hits the startup-failure regression.
 name: Gate
 
 on:
@@ -124,7 +132,7 @@ jobs:
       # Mint GitHub App token early to use for API calls (avoids rate limits)
       - name: Mint GitHub App Token
         id: app_token
-        uses: actions/create-github-app-token@v3
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3
         continue-on-error: true
         with:
           client-id: ${{ secrets.WORKFLOWS_APP_ID || '0' }}
@@ -136,6 +144,7 @@ jobs:
         with:
 
           token: ${{ steps.app_token.outputs.token || github.token }}
+          persist-credentials: false
           repository: ${{ fromJSON(needs.resolve-pr.outputs.pull_request).head.repo.full_name || github.repository }}
           ref: ${{ fromJSON(needs.resolve-pr.outputs.pull_request).head.sha || github.sha }}
           sparse-checkout: |
@@ -262,17 +271,15 @@ jobs:
     if: >-
       ${{
         needs.detect.outputs.doc_only != 'true' &&
+        needs.detect.outputs.is_python_code == 'true' &&
         needs.detect.outputs.run_core == 'true'
       }}
-    uses: ./.github/workflows/reusable-10-ci-python.yml
+    uses: iamkayleb/Workflows/.github/workflows/reusable-10-ci-python.yml@main
     secrets: inherit
     permissions:
       contents: read
       actions: read
     with:
-      # Local reusable source and its helper must be tested at the same commit.
-      workflows_ref: ${{ github.sha }}
-      # Same non-doc PR protection formerly duplicated by Selftest CI.
       primary-python-version: '3.14'
       coverage-python-version: '3.14'
       python-versions: '["3.13", "3.14"]'
@@ -284,60 +291,13 @@ jobs:
       typecheck: ${{ needs.detect.outputs.typecheck == 'true' }}
       run-mypy: ${{ needs.detect.outputs.typecheck == 'true' }}
       coverage: ${{ needs.detect.outputs.coverage == 'true' }}
-      # Preserve the full-suite 70% guard formerly repeated by six selftest profiles.
-      coverage-min: '70'
-      # The verifier grammar suites run in python-ci-grammar below; the two
-      # calls together discover the full suite (tests/test_ci_gate_budget.py).
-      pytest_args: "-n auto --dist load --ignore=tests/scripts/test_pr_verifier_delivery_destinations.py --ignore=tests/scripts/test_pr_verifier_prompt_coverage.py --ignore=tests/scripts/test_pr_verifier_body_overall_integration.py"
+      # Keep coverage threshold informational; reusable Python CI owns source selection.
+      coverage-min: ''
       cache: ${{ needs.detect.outputs.cache == 'true' }}
       enable-soft-gate: ${{ needs.detect.outputs.coverage == 'true' }}
       # Use the shared gate- prefix so downstream Maint workflows can locate the
       # coverage artifacts without special-casing runtime names.
       artifact-prefix: 'gate-'
-
-  python-ci-grammar:
-    # The three verifier grammar suites hold ~35.6k parametrized cases and ~38% of
-    # the suite's worker time (Workflows#3904). Run in python-ci they pushed its
-    # pytest step to 13 minutes, so they run here in parallel on both runtimes.
-    # python-ci ignores exactly these files, so the union is still the full suite.
-    # Coverage stays on python-ci; this call is a pass/fail gate only.
-    name: python ci grammar
-    needs:
-      - resolve-pr
-      - detect
-      - environment-gate
-    if: >-
-      ${{
-        needs.detect.outputs.doc_only != 'true' &&
-        needs.detect.outputs.run_core == 'true'
-      }}
-    uses: ./.github/workflows/reusable-10-ci-python.yml
-    secrets:
-      pypi-token: ${{ secrets.PYPI_TOKEN }}
-      workflows_app_id: ${{ secrets.WORKFLOWS_APP_ID }}
-      workflows_app_private_key: ${{ secrets.WORKFLOWS_APP_PRIVATE_KEY }}
-    permissions:
-      contents: read
-      actions: read
-    with:
-      workflows_ref: ${{ github.sha }}
-      primary-python-version: '3.14'
-      python-versions: '["3.13", "3.14"]'
-      pytest-workers: '4'
-      marker: "not quarantine and not slow"
-      pytest_markers: ${{ needs.detect.outputs.pytest_markers }}
-      lint: false
-      format_check: false
-      typecheck: false
-      run-mypy: false
-      coverage: false
-      pytest_args: "-n auto --dist load tests/scripts/test_pr_verifier_delivery_destinations.py tests/scripts/test_pr_verifier_prompt_coverage.py tests/scripts/test_pr_verifier_body_overall_integration.py"
-      # Its own artifact cache would share python-ci's cache key.
-      cache: false
-      enable-soft-gate: false
-      # Not gate-: the summary job merges every gate-* artifact into one tree,
-      # where these runtime files would overwrite python-ci's.
-      artifact-prefix: 'grammar-'
 
   docs-guard:
     name: docs guard
@@ -359,11 +319,12 @@ jobs:
             event.pull_request = JSON.parse(process.env.GATE_PR_JSON);
             event.number = event.pull_request.number;
             fs.writeFileSync(process.env.GITHUB_EVENT_PATH, JSON.stringify(event));
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           repository: ${{ fromJSON(needs.resolve-pr.outputs.pull_request).head.repo.full_name || github.repository }}
           ref: ${{ fromJSON(needs.resolve-pr.outputs.pull_request).head.sha || github.sha }}
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: '3.14'
       - name: Run reusable workflow docs guards
@@ -410,8 +371,9 @@ jobs:
             event.pull_request = JSON.parse(process.env.GATE_PR_JSON);
             event.number = event.pull_request.number;
             fs.writeFileSync(process.env.GITHUB_EVENT_PATH, JSON.stringify(event));
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           repository: ${{ fromJSON(needs.resolve-pr.outputs.pull_request).head.repo.full_name || github.repository }}
           ref: ${{ fromJSON(needs.resolve-pr.outputs.pull_request).head.sha || github.sha }}
       - name: Detect optional script test suites
@@ -470,7 +432,7 @@ jobs:
           kill_tree() { local p; for p in $(pgrep -P "$1"); do kill_tree "$p"; done; kill -KILL "$1" 2>/dev/null; }
           kill -KILL -- "-$runner" 2>/dev/null || kill_tree "$runner"
           exit 1
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         if: ${{ steps.script_tests.outputs.python_tests == 'true' }}
         with:
           python-version: '3.14'
@@ -478,49 +440,6 @@ jobs:
         if: ${{ steps.script_tests.outputs.python_tests == 'true' }}
       - run: pytest tests/workflows/github_scripts
         if: ${{ steps.script_tests.outputs.python_tests == 'true' }}
-
-  packages-pdf-extract:
-    name: stranske-pdf-extract package tests
-    needs:
-      - resolve-pr
-      - detect
-      - environment-gate
-    if: ${{ needs.detect.outputs.doc_only != 'true' }}
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    defaults:
-      run:
-        working-directory: packages/stranske_pdf_extract
-    env:
-      GATE_PR_JSON: ${{ needs.resolve-pr.outputs.pull_request }}
-    steps:
-      - name: Restore resolved PR event for Gate helpers
-        if: ${{ needs.resolve-pr.result == 'success' && needs.resolve-pr.outputs.pull_request != 'null' }}
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
-        with:
-          script: |
-            const fs = require('fs');
-            const event = JSON.parse(fs.readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
-            event.pull_request = JSON.parse(process.env.GATE_PR_JSON);
-            event.number = event.pull_request.number;
-            fs.writeFileSync(process.env.GITHUB_EVENT_PATH, JSON.stringify(event));
-      - uses: actions/checkout@v7
-        with:
-          repository: ${{ fromJSON(needs.resolve-pr.outputs.pull_request).head.repo.full_name || github.repository }}
-          ref: ${{ fromJSON(needs.resolve-pr.outputs.pull_request).head.sha || github.sha }}
-          persist-credentials: false
-      - uses: actions/setup-python@v7
-        with:
-          python-version: '3.14'
-          cache: pip
-          cache-dependency-path: packages/stranske_pdf_extract/pyproject.toml
-      - name: Install package test dependencies
-        run: python -m pip install -e ".[dev]"
-      - name: Run package test suite
-        env:
-          PYTHONPATH: src
-        run: python -m pytest tests
 
   issue-consistency:
     name: issue consistency
@@ -542,7 +461,7 @@ jobs:
             event.pull_request = JSON.parse(process.env.GATE_PR_JSON);
             event.number = event.pull_request.number;
             fs.writeFileSync(process.env.GITHUB_EVENT_PATH, JSON.stringify(event));
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ fromJSON(needs.resolve-pr.outputs.pull_request).head.repo.full_name || github.repository }}
           ref: ${{ fromJSON(needs.resolve-pr.outputs.pull_request).head.sha || github.sha }}
@@ -558,7 +477,7 @@ jobs:
           git remote add upstream "$upstream"
           git fetch --no-tags upstream \
             "refs/heads/${base_ref}:refs/remotes/upstream/${base_ref}"
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         if: ${{ hashFiles('scripts/check_issue_consistency.py') != '' }}
         with:
           python-version: '3.14'
@@ -621,7 +540,7 @@ jobs:
           git remote add upstream "$upstream"
           git fetch --no-tags upstream \
             "refs/heads/${base_ref}:refs/remotes/upstream/${base_ref}"
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: '3.14'
       - name: Install test-quality dependencies
@@ -672,15 +591,11 @@ jobs:
               echo "::warning::Project install failed; the named test may not be importable."
             fi
           fi
-      - name: Check test quality and secret diff
-        env:
-          GATE_BASE_REF: ${{ fromJSON(needs.resolve-pr.outputs.pull_request).base.ref }}
-        run: >-
-          python scripts/check_gate_diff_quality.py
-          --base "refs/remotes/upstream/${GATE_BASE_REF}"
-          --head HEAD
+      # Consumer repos intentionally omit Workflows-specific
+      # check_gate_diff_quality.py; only check_deliberate_break.py is synced.
       - name: Check deliberate-break acceptance criterion
         id: deliberate_break
+        if: ${{ hashFiles('scripts/check_deliberate_break.py') != '' }}
         run: >-
           python scripts/check_deliberate_break.py
           --base "refs/remotes/upstream/${GATE_BASE_REF}"
@@ -688,12 +603,11 @@ jobs:
         env:
           GATE_BASE_REF: ${{ fromJSON(needs.resolve-pr.outputs.pull_request).base.ref }}
           PR_BODY: ${{ fromJSON(needs.resolve-pr.outputs.pull_request).body || '' }}
-      - name: Verify open sync-manifest issue citations
-        if: ${{ hashFiles('tests/scripts/test_sync_manifest_docs.py') != '' }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GITHUB_TOKEN: ${{ github.token }}
-        run: python -m pytest tests/scripts/test_sync_manifest_docs.py -q
+      - name: Skip deliberate-break check
+        if: ${{ hashFiles('scripts/check_deliberate_break.py') == '' }}
+        run: >-
+          echo "scripts/check_deliberate_break.py not present;
+          skipping opt-in deliberate-break check."
   acceptance-criteria-label:
     # Applies the label that arms the runtime-AC merge gate for a PR claiming a deliberate break. It
     # runs no PR-head code, so it alone holds pull-requests write (labelling a PR needs it: Issues
@@ -766,7 +680,7 @@ jobs:
         fromJSON(needs.detect.outputs.run_core || 'true') &&
         fromJSON(needs.detect.outputs.docker_changed || 'false')
       }}
-    uses: ./.github/workflows/reusable-12-ci-docker.yml
+    uses: iamkayleb/Workflows/.github/workflows/reusable-12-ci-docker.yml@main
 
   ledger-validation:
     name: ledger validation
@@ -774,11 +688,9 @@ jobs:
       - resolve-pr
       - detect
       - environment-gate
-    if: ${{ needs.detect.outputs.doc_only != 'true' }}
     runs-on: ubuntu-latest
     env:
       GATE_PR_JSON: ${{ needs.resolve-pr.outputs.pull_request }}
-      LEDGER_VALIDATE_ALLOW_SHALLOW: "1"
     steps:
       - name: Restore resolved PR event for Gate helpers
         if: ${{ needs.resolve-pr.result == 'success' && needs.resolve-pr.outputs.pull_request != 'null' }}
@@ -792,7 +704,7 @@ jobs:
             fs.writeFileSync(process.env.GITHUB_EVENT_PATH, JSON.stringify(event));
       - name: Mint GitHub App Token
         id: app_token
-        uses: actions/create-github-app-token@v3
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3
         continue-on-error: true
         with:
           client-id: ${{ secrets.WORKFLOWS_APP_ID || '0' }}
@@ -800,15 +712,16 @@ jobs:
           owner: ${{ github.repository_owner }}
 
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           token: ${{ steps.app_token.outputs.token || github.token }}
+          persist-credentials: false
           repository: ${{ fromJSON(needs.resolve-pr.outputs.pull_request).head.repo.full_name || github.repository }}
           ref: ${{ fromJSON(needs.resolve-pr.outputs.pull_request).head.sha || github.sha }}
 
       - name: Set up Python
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: '3.14'
 
@@ -831,11 +744,9 @@ jobs:
       - detect
       - environment-gate
       - python-ci
-      - python-ci-grammar
       - docs-guard
       - docker-smoke
       - github-scripts-tests
-      - packages-pdf-extract
       - issue-consistency
       - test-quality
       - ledger-validation
@@ -877,7 +788,7 @@ jobs:
       # Mint GitHub App token early to use for API calls (avoids rate limits)
       - name: Mint GitHub App Token
         id: app_token
-        uses: actions/create-github-app-token@v3
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3
         continue-on-error: true
         with:
           client-id: ${{ secrets.WORKFLOWS_APP_ID || '0' }}
@@ -885,10 +796,11 @@ jobs:
           owner: ${{ github.repository_owner }}
 
       - name: Checkout workflow helpers
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
 
           token: ${{ steps.app_token.outputs.token || github.token }}
+          persist-credentials: false
           repository: ${{ fromJSON(needs.resolve-pr.outputs.pull_request || 'null').head.repo.full_name || github.repository }}
           ref: ${{ fromJSON(needs.resolve-pr.outputs.pull_request || 'null').head.sha || github.sha }}
           sparse-checkout: |
@@ -928,7 +840,7 @@ jobs:
       - name: Handle docs-only change
         if: needs.detect.outputs.doc_only == 'true'
         id: docs_only
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
           REASON: ${{ needs.detect.outputs.reason || 'docs_only' }}
         with:
@@ -938,7 +850,7 @@ jobs:
 
       - name: Ensure docs-only fast-pass comment
         if: needs.detect.outputs.doc_only == 'true'
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
           COMMENT_BODY: ${{ steps.docs_only.outputs.comment_body }}
           MARKER: ${{ steps.docs_only.outputs.marker }}
@@ -958,7 +870,7 @@ jobs:
 
       - name: Remove docs-only fast-pass comment when not needed
         if: needs.detect.outputs.doc_only != 'true'
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
           MARKER: ${{ steps.docs_only.outputs.marker }}
           BASE_MESSAGE: ${{ steps.docs_only.outputs.base_message }}
@@ -975,7 +887,7 @@ jobs:
             });
       - name: Discover Gate workflow runs
         id: gather
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
           script: |
             const { discoverWorkflowRuns } = require('./.github/scripts/maint-post-ci.js');
@@ -984,7 +896,7 @@ jobs:
       - name: Download Gate artifacts
         if: ${{ needs.detect.outputs.doc_only != 'true' && needs.python-ci.result != 'skipped' }}
         continue-on-error: true
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: gate-*
           merge-multiple: true
@@ -1027,7 +939,7 @@ jobs:
       - name: Compute coverage stats
         if: needs.detect.outputs.doc_only != 'true' && needs.detect.outputs.coverage == 'true'
         id: coverage_stats
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
           COVERAGE_ROOT: gate_artifacts/downloads
           COVERAGE_REFERENCE_RUNTIME: '3.14'
@@ -1071,24 +983,9 @@ jobs:
           DOC_ONLY: ${{ needs.detect.outputs.doc_only || 'false' }}
           RUN_CORE: ${{ needs.detect.outputs.run_core || 'true' }}
           REASON: ${{ needs.detect.outputs.reason }}
-          # Python passes only when both python-ci calls pass: a failure or a
-          # cancellation in either one decides the combined result.
-          PYTHON_RESULT: >-
-            ${{
-              (needs.python-ci.result == 'failure' || needs.python-ci-grammar.result == 'failure')
-              && 'failure'
-              || (needs.python-ci.result == 'cancelled'
-                  || needs.python-ci-grammar.result == 'cancelled')
-              && 'cancelled'
-              || (needs.python-ci.result == 'success'
-                  && needs.python-ci-grammar.result != 'success')
-              && (needs.python-ci-grammar.result || 'skipped')
-              || needs.python-ci.result
-              || 'skipped'
-            }}
+          PYTHON_RESULT: ${{ needs.python-ci.result || 'skipped' }}
           DOCS_GUARD_RESULT: ${{ needs.docs-guard.result || 'success' }}
-          PYTHON_REQUIRED: >-
-            ${{ needs.detect.outputs.doc_only != 'true' && needs.detect.outputs.run_core == 'true' }}
+          PYTHON_REQUIRED: ${{ needs.detect.outputs.is_python_code || 'true' }}
           DOCKER_RESULT: ${{ needs.docker-smoke.result || 'skipped' }}
           TEST_QUALITY_RESULT: ${{ needs.test-quality.result || 'skipped' }}
           DELIVERY_SEAL_RESULT: ${{ needs.generated-delivery-seal.result || 'success' }}
@@ -1127,7 +1024,7 @@ jobs:
           steps.summarize.outputs.state == 'failure' &&
           steps.summarize.outputs.cosmetic_failure == 'true' &&
           !contains(fromJSON(needs.resolve-pr.outputs.pull_request || 'null').labels.*.name, 'autofix:clean')
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
           ALLOWED_EXTENSIONS: 'py,pyi'
           FORMAT_FAILURE: ${{ steps.summarize.outputs.format_failure || 'false' }}
@@ -1279,7 +1176,7 @@ jobs:
             ${{ steps.gather.outputs.head_sha || fromJSON(needs.resolve-pr.outputs.pull_request || 'null').head.sha || github.sha }}
 
       - name: Append keepalive checklists
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
           PR_NUMBER: ${{ fromJSON(needs.resolve-pr.outputs.pull_request || 'null').number }}
           LABEL_APPLIED: ${{ steps.autofix_label.outputs.applied || 'false' }}
@@ -1409,7 +1306,7 @@ jobs:
 
       - name: Upload Gate summary artifact
         if: ${{ always() && needs.resolve-pr.result == 'success' }}
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: gate-summary.md
           path: gate-summary.md
@@ -1419,7 +1316,7 @@ jobs:
 
       - name: Upload coverage stats artifact
         if: ${{ always() && needs.resolve-pr.result == 'success' && steps.coverage_stats.outputs.stats_json != '' }}
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: gate-coverage.json
           path: gate-coverage.json
@@ -1429,7 +1326,7 @@ jobs:
 
       - name: Upload coverage delta artifact
         if: ${{ always() && needs.resolve-pr.result == 'success' && steps.coverage_stats.outputs.delta_json != '' }}
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: gate-coverage-delta.json
           path: gate-coverage-delta.json
@@ -1439,7 +1336,7 @@ jobs:
 
       - name: Upload coverage summary artifact copy
         if: ${{ always() && needs.resolve-pr.result == 'success' && steps.coverage_summary.outputs.body != '' }}
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: gate-coverage-summary.md
           path: gate-coverage-summary.md
@@ -1449,7 +1346,7 @@ jobs:
 
       - name: Ensure consolidated summary comment
         if: ${{ always() && needs.resolve-pr.result == 'success' }}
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
           github-token: ${{ github.token }}
           script: |
@@ -1516,7 +1413,7 @@ jobs:
 
       - name: Report Gate commit status
         if: ${{ always() }}
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
           RESOLVER_RESULT: ${{ needs.resolve-pr.result }}
           STATE: >-
@@ -1532,7 +1429,6 @@ jobs:
         with:
           retries: 3
           retry-exempt-status-codes: 400,401,403,404,422
-          github-token: ${{ github.token }}
           script: |
             // Never leave an earlier same-head SUCCESS after this attempt lost
             // authoritative PR metadata. Only a refusal status is permitted;
@@ -1590,26 +1486,17 @@ jobs:
               ? `${rawDescription.slice(0, 137)}...`
               : rawDescription;
             const targetUrl = process.env.TARGET_URL;
-            const statusPayload = {
-              owner,
-              repo,
-              sha,
-              state,
-              context: 'Gate / gate',
-              description,
-              target_url: targetUrl,
-            };
 
             try {
-              const statusResponse = await withRetry((client) =>
-                client.rest.repos.createCommitStatus(statusPayload)
-              );
-              if (statusResponse === null) {
-                core.warning(
-                  'Token-balancer status update was blocked; retrying with workflow token.',
-                );
-                await github.rest.repos.createCommitStatus(statusPayload);
-              }
+              await withRetry((client) => client.rest.repos.createCommitStatus({
+                owner,
+                repo,
+                sha,
+                state,
+                context: 'Gate / gate',
+                description,
+                target_url: targetUrl,
+              }));
             } catch (error) {
               const responseHeaders = error?.response?.headers || error?.headers || {};
               const responseMessage = error?.response?.data?.message || '';
@@ -1661,7 +1548,7 @@ jobs:
 
       - name: Dispatch autofix notification
         if: ${{ (steps.summarize.outputs.state || steps.docs_only.outputs.state) == 'failure' }}
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
           github-token: ${{ steps.app_token.outputs.token || github.token }}
           script: |

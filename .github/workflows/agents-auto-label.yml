@@ -61,22 +61,10 @@ jobs:
           custom-predicate: >-
             sender.type != 'Bot' && !ends_with(sender.login, '[bot]')
 
-      # Mint GitHub App token early to use for API calls (avoids rate limits)
-      - name: Mint GitHub App Token
-        if: steps.eligibility.outputs.should-run == 'true'
-        id: app_token
-        uses: actions/create-github-app-token@v3
-        continue-on-error: true
-        with:
-          client-id: ${{ secrets.WORKFLOWS_APP_CLIENT_ID || '0' }}
-          private-key: ${{ secrets.WORKFLOWS_APP_PRIVATE_KEY || 'dummy' }}
-          owner: ${{ github.repository_owner }}
-
       - name: Checkout repository
         if: steps.eligibility.outputs.should-run == 'true'
-        uses: actions/checkout@v7
-        with:
-          token: ${{ steps.app_token.outputs.token || github.token }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
       - name: Setup API client
         if: steps.eligibility.outputs.should-run == 'true'
         uses: ./.github/actions/setup-api-client
@@ -104,20 +92,18 @@ jobs:
           app_2_id: ${{ secrets.APP_2_ID }}
           app_2_private_key: ${{ secrets.APP_2_PRIVATE_KEY }}
 
-
-
       - name: Set up Python
         if: steps.eligibility.outputs.should-run == 'true'
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.14"
 
       - name: Install dependencies
         if: steps.eligibility.outputs.should-run == 'true'
         run: |
-          # Consumer-shaped checkouts can have a tool-only pyproject.toml or no
-          # `langchain` extra. Install the repository only when it has packaging
-          # metadata, then apply the fleet's canonical LLM pins unconditionally.
+          # A consumer may have a tool-only pyproject.toml or omit the
+          # `langchain` extra. Install local code only for package-shaped repos,
+          # then load the exact-synced canonical LLM pins in every case.
           pyproject_declares_distribution() {
             [ -f pyproject.toml ] || return 1
             python -c '
@@ -143,24 +129,21 @@ jobs:
       - name: Get repo labels
         if: steps.eligibility.outputs.should-run == 'true'
         id: get-labels
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
-          github-token: ${{ steps.app_token.outputs.token || github.token }}
           script: |
-            const fs = require('fs');
-            const retryHelperPath = './.github/scripts/github-api-with-retry.js';
-            const retryHelpers = fs.existsSync(retryHelperPath)
-              ? require(retryHelperPath)
-              : {
-                  withRetry: (fn) => fn(),
-                  paginateWithRetry: (githubInstance, method, params) =>
-                    githubInstance.paginate(method, params),
-                };
-            const { paginateWithRetry } = retryHelpers;
+            const { createTokenAwareRetry } = require('./.github/scripts/github-api-with-retry.js');
+            const { paginateWithRetry } = await createTokenAwareRetry({
+              github,
+              core,
+              env: process.env,
+              task: 'agents-auto-label',
+              capabilities: ['issues:read'],
+            });
 
             // Paginate to get all labels (handles repos with >100 labels)
             const labels = await paginateWithRetry(
-              github, github.rest.issues.listLabelsForRepo,
+              github.rest.issues.listLabelsForRepo,
               {
                 owner: context.repo.owner,
                 repo: context.repo.repo,
@@ -293,21 +276,17 @@ jobs:
           steps.eligibility.outputs.should-run == 'true' &&
           steps.match.outputs.has_suggestions == 'true' &&
           steps.match.outputs.auto_apply_labels != '[]'
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
-          github-token: ${{ steps.app_token.outputs.token || github.token }}
           script: |
-            const fs = require('fs');
-            const retryHelperPath = './.github/scripts/github-api-with-retry.js';
-            const retryHelpers = fs.existsSync(retryHelperPath)
-              ? require(retryHelperPath)
-              : {
-                  withRetry: (fn) => fn(),
-                  paginateWithRetry: (githubInstance, method, params) =>
-                    githubInstance.paginate(method, params),
-                };
-            const { withRetry } = retryHelpers;
-
+            const { createTokenAwareRetry } = require('./.github/scripts/github-api-with-retry.js');
+            const { withRetry } = await createTokenAwareRetry({
+              github,
+              core,
+              env: process.env,
+              task: 'agents-auto-label',
+              capabilities: ['issues:read', 'issues:write'],
+            });
             const autoApplyLabels = JSON.parse('${{ steps.match.outputs.auto_apply_labels }}');
 
             if (autoApplyLabels.length === 0) {
@@ -316,7 +295,7 @@ jobs:
             }
 
             // Get current labels
-            const { data: issue } = await withRetry(() => github.rest.issues.get({
+            const { data: issue } = await withRetry((client) => client.rest.issues.get({
               owner: context.repo.owner,
               repo: context.repo.repo,
               issue_number: context.issue.number
@@ -331,7 +310,7 @@ jobs:
             }
 
             // Add labels
-            await withRetry(() => github.rest.issues.addLabels({
+            await withRetry((client) => client.rest.issues.addLabels({
               owner: context.repo.owner,
               repo: context.repo.repo,
               issue_number: context.issue.number,
@@ -345,21 +324,17 @@ jobs:
           steps.eligibility.outputs.should-run == 'true' &&
           steps.match.outputs.has_suggestions == 'true' &&
           steps.match.outputs.suggested_labels != '[]'
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
-          github-token: ${{ steps.app_token.outputs.token || github.token }}
           script: |
-            const fs = require('fs');
-            const retryHelperPath = './.github/scripts/github-api-with-retry.js';
-            const retryHelpers = fs.existsSync(retryHelperPath)
-              ? require(retryHelperPath)
-              : {
-                  withRetry: (fn) => fn(),
-                  paginateWithRetry: (githubInstance, method, params) =>
-                    githubInstance.paginate(method, params),
-                };
-            const { withRetry } = retryHelpers;
-
+            const { createTokenAwareRetry } = require('./.github/scripts/github-api-with-retry.js');
+            const { withRetry, paginateWithRetry } = await createTokenAwareRetry({
+              github,
+              core,
+              env: process.env,
+              task: 'agents-auto-label',
+              capabilities: ['issues:read', 'issues:write'],
+            });
             const suggestedLabels = JSON.parse('${{ steps.match.outputs.suggested_labels }}');
             const autoApplied = JSON.parse('${{ steps.match.outputs.auto_apply_labels }}');
 
@@ -390,12 +365,15 @@ jobs:
             body += `---\n*Auto-generated by label matcher*`;
 
             // Check for existing suggestion comment
-            const { data: comments } = await withRetry(() => github.rest.issues.listComments({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              issue_number: context.issue.number,
-              per_page: 30
-            }));
+            const comments = await paginateWithRetry(
+              github.rest.issues.listComments,
+              {
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.issue.number,
+                per_page: 30
+              }
+            );
 
             const existingComment = comments.find(c =>
               c.body.includes('### 🏷️ Label Suggestions') &&
@@ -404,7 +382,7 @@ jobs:
 
             if (existingComment) {
               // Update existing comment
-              await withRetry(() => github.rest.issues.updateComment({
+              await withRetry((client) => client.rest.issues.updateComment({
                 owner: context.repo.owner,
                 repo: context.repo.repo,
                 comment_id: existingComment.id,
@@ -413,7 +391,7 @@ jobs:
               core.info('Updated existing suggestion comment');
             } else {
               // Create new comment
-              await withRetry(() => github.rest.issues.createComment({
+              await withRetry((client) => client.rest.issues.createComment({
                 owner: context.repo.owner,
                 repo: context.repo.repo,
                 issue_number: context.issue.number,
