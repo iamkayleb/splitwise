@@ -93,4 +93,31 @@ describe("App", () => {
       { name: "Flat", currency: "GBP", people: [{ name: "Dee" }, { name: "Eze" }] },
     ]);
   });
+
+  it("adds an expense on the group screen, shows it formatted, and persists it", () => {
+    saveGroups([
+      {
+        id: "g1",
+        name: "Lagos trip",
+        currency: "NGN",
+        people: [
+          { id: "p1", name: "Ada" },
+          { id: "p2", name: "Bayo" },
+        ],
+        expenses: [],
+      },
+    ]);
+    window.location.hash = "#/groups/g1";
+    render(<App />);
+
+    fireEvent.change(screen.getByLabelText("Description"), { target: { value: "Dinner" } });
+    fireEvent.change(screen.getByLabelText("Amount"), { target: { value: "9000" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add expense" }));
+
+    expect(screen.getByText("Dinner")).toBeTruthy();
+    expect(screen.getByText("₦9,000.00")).toBeTruthy();
+    expect(loadGroups()[0]?.expenses).toMatchObject([
+      { description: "Dinner", amountMinor: 900000, paidBy: "p1", splitBetween: ["p1", "p2"] },
+    ]);
+  });
 });

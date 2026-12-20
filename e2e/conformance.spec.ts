@@ -172,6 +172,11 @@ for (const route of enforcedRoutes) {
       spec.rules.minTouchTargetPx.value,
       route.localStorage,
     );
+    expect(
+      result.text.length,
+      `${route.path} yielded no text nodes — the audit is looking at an empty or unreachable page`,
+    ).toBeGreaterThan(0);
+
     const violations: string[] = [];
 
     const bodyRgb = parseRgb(result.bodyBackground);

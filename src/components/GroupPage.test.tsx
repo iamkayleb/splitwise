@@ -110,6 +110,19 @@ describe("GroupPage", () => {
     expect(document.activeElement).toBe(screen.getByLabelText("Description"));
   });
 
+  it("focuses the amount field when description is valid but amount is invalid", () => {
+    const onAddExpense = vi.fn();
+    render(<GroupPage group={group} onAddExpense={onAddExpense} />);
+
+    fireEvent.change(screen.getByLabelText("Description"), { target: { value: "Dinner" } });
+    fireEvent.change(screen.getByLabelText("Amount"), { target: { value: "0" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add expense" }));
+
+    expect(onAddExpense).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert").textContent).toMatch(/positive amount/i);
+    expect(document.activeElement).toBe(screen.getByLabelText("Amount"));
+  });
+
   it("tells the person when the browser refuses to store the expense", () => {
     render(
       <GroupPage

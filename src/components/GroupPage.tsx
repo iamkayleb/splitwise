@@ -294,7 +294,9 @@ export function GroupPage({ group, onAddExpense }: Props) {
                   className="flex items-start justify-between gap-4 px-card py-3"
                 >
                   <div className="min-w-0">
-                    <p className="text-ds-base font-semibold text-ink">{expense.description}</p>
+                    <p className="break-words text-ds-base font-semibold text-ink">
+                      {expense.description}
+                    </p>
                     <p className="text-ds-sm text-muted">
                       Paid by <span className="text-ink">{payerName}</span>
                       <span aria-hidden="true"> · </span>
