@@ -31,6 +31,51 @@ describe("GroupPage", () => {
     expect(screen.getByTestId("expenses-empty")).toBeTruthy();
   });
 
+  it("says No expenses yet in the Balances section instead of listing zeros", () => {
+    render(<GroupPage group={group} onAddExpense={vi.fn()} />);
+    const balances = screen.getByRole("region", { name: "Balances" });
+    expect(within(balances).getByText("No expenses yet")).toBeTruthy();
+    expect(within(balances).queryByRole("listitem")).toBeNull();
+  });
+
+  it("lists every person's balance in the group's order", () => {
+    const withExpenses: Group = {
+      ...group,
+      people: [...group.people, { id: "p4", name: "Dayo" }],
+      expenses: [
+        {
+          id: "e1",
+          description: "Dinner",
+          amountMinor: 900000,
+          paidBy: "p1",
+          splitBetween: ["p1", "p2", "p3"],
+          createdAt: "2026-12-20T00:00:00.000Z",
+        },
+        {
+          id: "e2",
+          description: "Taxi",
+          amountMinor: 300000,
+          paidBy: "p2",
+          splitBetween: ["p1", "p2"],
+          createdAt: "2026-12-20T00:01:00.000Z",
+        },
+      ],
+    };
+
+    render(<GroupPage group={withExpenses} onAddExpense={vi.fn()} />);
+    const balances = screen.getByRole("region", { name: "Balances" });
+    expect(
+      within(balances)
+        .getAllByRole("listitem")
+        .map((item) => item.textContent),
+    ).toEqual([
+      "Ada is owed ₦4,500.00",
+      "Bayo owes ₦1,500.00",
+      "Chi owes ₦3,000.00",
+      "Dayo is settled up",
+    ]);
+  });
+
   it("submits a valid expense and resets the form", () => {
     const onAddExpense = vi.fn<(groupId: string, expense: Expense) => void>();
     render(<GroupPage group={group} onAddExpense={onAddExpense} />);

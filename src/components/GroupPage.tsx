@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from "react";
 
+import { computeBalances } from "../lib/balances";
 import { createExpense, type ExpenseDraftErrors } from "../lib/expenses";
 import { peopleCount, type Expense, type Group } from "../lib/groups";
 import { newId } from "../lib/id";
@@ -26,7 +27,7 @@ type Props = {
   onAddExpense: (groupId: string, expense: Expense) => void;
 };
 
-/** The `#/groups/<id>` screen: add an expense and see the group's expenses. */
+/** The `#/groups/<id>` screen: see who is owed and who owes, add an expense, see the expenses. */
 export function GroupPage({ group, onAddExpense }: Props) {
   const [description, setDescription] = useState("");
   const [amount, setAmount] = useState("");
@@ -66,6 +67,7 @@ export function GroupPage({ group, onAddExpense }: Props) {
   }
 
   const peopleById = new Map(group.people.map((person) => [person.id, person.name]));
+  const balances = computeBalances(group);
 
   function toggleSplitPerson(personId: string) {
     setSplitBetween((current) =>
@@ -128,6 +130,53 @@ export function GroupPage({ group, onAddExpense }: Props) {
           </p>
         </div>
       </header>
+
+      <section aria-labelledby="balances-heading" className="flex flex-col gap-3">
+        <h2 id="balances-heading" className="font-heading text-lg text-ink">
+          Balances
+        </h2>
+        {group.expenses.length === 0 ? (
+          <div
+            data-testid="balances-empty"
+            className="rounded-card border border-default bg-surface p-card"
+          >
+            <p className="text-ds-base font-semibold text-ink">No expenses yet</p>
+            <p className="mt-1 text-ds-sm text-muted">
+              Add an expense below to see who is owed and who owes.
+            </p>
+          </div>
+        ) : (
+          <ul
+            data-testid="balances-list"
+            className="divide-y divide-row rounded-card border border-default bg-surface"
+          >
+            {group.people.map((person) => {
+              const balance = balances.get(person.id) ?? 0;
+              return (
+                <li
+                  key={person.id}
+                  className="flex items-baseline justify-between gap-4 px-card py-3"
+                >
+                  <span className="min-w-0 break-words text-ds-base font-semibold text-ink">
+                    {person.name}
+                  </span>{" "}
+                  {balance > 0 ? (
+                    <span className="shrink-0 text-ds-base text-pos">
+                      is owed {formatMoney(balance, group.currency)}
+                    </span>
+                  ) : balance < 0 ? (
+                    <span className="shrink-0 text-ds-base text-neg">
+                      owes {formatMoney(-balance, group.currency)}
+                    </span>
+                  ) : (
+                    <span className="shrink-0 text-ds-base text-muted">is settled up</span>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </section>
 
       <section
         aria-labelledby="add-expense-heading"
