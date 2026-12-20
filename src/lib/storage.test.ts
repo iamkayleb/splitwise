@@ -94,9 +94,26 @@ describe("storage", () => {
     const broken = { ...lagos, id: "g3", currency: "JPY" };
     const noPeople = { id: "g4", name: "x", currency: "USD" };
     const badExpenses = { ...flat, id: "g5", expenses: [{ id: "bad" }] };
+    const emptySplit = {
+      ...flat,
+      id: "g6",
+      expenses: [
+        {
+          id: "e2",
+          description: "Tea",
+          amountMinor: 100,
+          paidBy: "p4",
+          splitBetween: [],
+          createdAt: "2026-12-20T00:00:00.000Z",
+        },
+      ],
+    };
     localStorage.setItem(
       STORAGE_KEY,
-      JSON.stringify({ version: 1, groups: [lagos, broken, noPeople, badExpenses, flat] }),
+      JSON.stringify({
+        version: 1,
+        groups: [lagos, broken, noPeople, badExpenses, emptySplit, flat],
+      }),
     );
     expect(loadGroups()).toEqual([lagos, flat]);
   });

@@ -52,6 +52,7 @@ test('[AC-1] a person creates "Lagos trip", opens it, adds "Dinner" for 9000 pai
   await expect(list.getByText("Dinner")).toBeVisible();
   await expect(list.getByText("₦9,000.00")).toBeVisible();
   await expect(list.getByText("Ada")).toBeVisible();
+  await expect(list.getByText(/Paid by Ada/)).toBeVisible();
   await expect(page.getByTestId("expenses-empty")).toHaveCount(0);
 });
 

@@ -38,6 +38,7 @@ function isExpense(value: unknown): value is Expense {
     value.amountMinor > 0 &&
     typeof value.paidBy === "string" &&
     Array.isArray(value.splitBetween) &&
+    value.splitBetween.length > 0 &&
     value.splitBetween.every((id) => typeof id === "string") &&
     typeof value.createdAt === "string"
   );

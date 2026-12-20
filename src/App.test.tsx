@@ -119,5 +119,15 @@ describe("App", () => {
     expect(loadGroups()[0]?.expenses).toMatchObject([
       { description: "Dinner", amountMinor: 900000, paidBy: "p1", splitBetween: ["p1", "p2"] },
     ]);
+
+    fireEvent.change(screen.getByLabelText("Description"), { target: { value: "Taxi" } });
+    fireEvent.change(screen.getByLabelText("Amount"), { target: { value: "1500" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add expense" }));
+
+    const items = screen.getByTestId("expenses-list").querySelectorAll("li");
+    expect(items).toHaveLength(2);
+    expect(items[0]?.textContent).toContain("Taxi");
+    expect(items[1]?.textContent).toContain("Dinner");
+    expect(loadGroups()[0]?.expenses.map((e) => e.description)).toEqual(["Taxi", "Dinner"]);
   });
 });

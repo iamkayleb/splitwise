@@ -285,9 +285,11 @@ export function GroupPage({ group, onAddExpense }: Props) {
                 .map((id) => peopleById.get(id))
                 .filter((name): name is string => name !== undefined);
               const splitText =
-                splitNames.length === group.people.length
-                  ? `for everyone (${peopleCount(group.people.length)})`
-                  : `for ${splitNames.join(", ")}`;
+                splitNames.length === 0
+                  ? "for unknown people"
+                  : splitNames.length === group.people.length
+                    ? `for everyone (${peopleCount(group.people.length)})`
+                    : `for ${splitNames.join(", ")}`;
               return (
                 <li
                   key={expense.id}

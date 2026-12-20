@@ -89,6 +89,27 @@ describe("GroupPage", () => {
     expect(within(list).getByText("for Bayo, Chi")).toBeTruthy();
   });
 
+  it("falls back cleanly when an expense references an unknown person id", () => {
+    const withUnknown: Group = {
+      ...group,
+      expenses: [
+        {
+          id: "e3",
+          description: "Snacks",
+          amountMinor: 500,
+          paidBy: "missing-payer",
+          splitBetween: ["missing-recipient"],
+          createdAt: "2026-12-20T00:02:00.000Z",
+        },
+      ],
+    };
+
+    render(<GroupPage group={withUnknown} onAddExpense={vi.fn()} />);
+    const list = screen.getByTestId("expenses-list");
+    expect(within(list).getByText("Someone")).toBeTruthy();
+    expect(within(list).getByText("for unknown people")).toBeTruthy();
+  });
+
   it("refuses invalid drafts, says what to fix, and focuses the first invalid field", () => {
     const onAddExpense = vi.fn();
     render(<GroupPage group={group} onAddExpense={onAddExpense} />);
