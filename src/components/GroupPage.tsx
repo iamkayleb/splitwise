@@ -1,0 +1,319 @@
+import { useState, type FormEvent } from "react";
+
+import { createExpense, type ExpenseDraftErrors } from "../lib/expenses";
+import { peopleCount, type Expense, type Group } from "../lib/groups";
+import { newId } from "../lib/id";
+import { currencySymbol, formatMoney } from "../lib/money";
+
+const inputClass =
+  "block min-h-11 w-full rounded-input border border-row bg-input px-control-x py-control-y " +
+  "text-base text-ink focus:border-accent focus:outline-none aria-[invalid=true]:border-neg";
+
+const secondaryLinkClass =
+  "inline-flex min-h-11 items-center justify-center rounded-btn border border-default " +
+  "px-4 text-ds-sm font-semibold text-ink focus-visible:outline focus-visible:outline-2 " +
+  "focus-visible:outline-accent";
+
+const pillClass =
+  "flex min-h-11 cursor-pointer items-center justify-center rounded-btn border border-row " +
+  "bg-input px-4 text-ds-base font-semibold text-ink peer-checked:border-accent " +
+  "peer-checked:bg-accent peer-checked:text-accent-contrast peer-focus-visible:outline " +
+  "peer-focus-visible:outline-2 peer-focus-visible:outline-accent";
+
+type Props = {
+  group: Group | undefined;
+  /** Stores the new expense in the group. Throws when the browser refuses to store it. */
+  onAddExpense: (groupId: string, expense: Expense) => void;
+};
+
+/** The `#/groups/<id>` screen: add an expense and see the group's expenses. */
+export function GroupPage({ group, onAddExpense }: Props) {
+  const [description, setDescription] = useState("");
+  const [amount, setAmount] = useState("");
+  const [paidBy, setPaidBy] = useState(() => group?.people[0]?.id ?? "");
+  const [splitBetween, setSplitBetween] = useState<string[]>(
+    () => group?.people.map((person) => person.id) ?? [],
+  );
+  const [errors, setErrors] = useState<ExpenseDraftErrors>({});
+  const [saveError, setSaveError] = useState<string | null>(null);
+
+  if (!group) {
+    return (
+      <main className="mx-auto flex min-h-screen max-w-lg flex-col gap-6 px-6 py-12">
+        <header className="space-y-2">
+          <p className="text-ds-xs font-semibold uppercase tracking-[0.2em] text-accent">
+            Fairshare
+          </p>
+          <h1 className="font-heading text-3xl text-ink">Group not found</h1>
+          <p className="text-ds-base text-muted">
+            There is no group with that address on this device.
+          </p>
+        </header>
+        <div>
+          <a
+            href="#/"
+            className={
+              "inline-flex min-h-11 items-center justify-center rounded-btn bg-accent px-5 " +
+              "text-ds-base font-semibold text-accent-contrast focus-visible:outline " +
+              "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+            }
+          >
+            All groups
+          </a>
+        </div>
+      </main>
+    );
+  }
+
+  const peopleById = new Map(group.people.map((person) => [person.id, person.name]));
+
+  function toggleSplitPerson(personId: string) {
+    setSplitBetween((current) =>
+      current.includes(personId) ? current.filter((id) => id !== personId) : [...current, personId],
+    );
+  }
+
+  function submit(event: FormEvent) {
+    event.preventDefault();
+    if (!group) return;
+    setSaveError(null);
+
+    const result = createExpense(
+      { description, amount, paidBy, splitBetween },
+      group.people,
+      newId,
+    );
+    if (!result.ok) {
+      setErrors(result.errors);
+      if (result.errors.description) {
+        document.getElementById("expense-description")?.focus();
+      } else if (result.errors.amount) {
+        document.getElementById("expense-amount")?.focus();
+      }
+      return;
+    }
+
+    setErrors({});
+    try {
+      onAddExpense(group.id, result.expense);
+      setDescription("");
+      setAmount("");
+      setPaidBy(group.people[0]?.id ?? "");
+      setSplitBetween(group.people.map((person) => person.id));
+    } catch {
+      setSaveError(
+        "Your expense was not saved: this browser refused to store it. Allow this site to " +
+          "store data (it is turned off in some private windows), then save again.",
+      );
+    }
+  }
+
+  return (
+    <main className="mx-auto flex min-h-screen max-w-lg flex-col gap-6 px-6 py-12">
+      <header className="space-y-3">
+        <div className="flex items-center justify-between gap-4">
+          <p className="text-ds-xs font-semibold uppercase tracking-[0.2em] text-accent">
+            Fairshare
+          </p>
+          <a href="#/" className={secondaryLinkClass}>
+            All groups
+          </a>
+        </div>
+        <div>
+          <h1 className="font-heading text-3xl text-ink">{group.name}</h1>
+          <p className="mt-1 text-ds-sm text-muted">
+            <span>{group.people.map((person) => person.name).join(", ")}</span>
+            <span aria-hidden="true"> · </span>
+            <span>{group.currency}</span>
+          </p>
+        </div>
+      </header>
+
+      <section
+        aria-labelledby="add-expense-heading"
+        className="rounded-card border border-default bg-surface p-card"
+      >
+        <h2 id="add-expense-heading" className="mb-4 font-heading text-lg text-ink">
+          Add expense
+        </h2>
+
+        <form noValidate onSubmit={submit} className="flex flex-col gap-4">
+          <div className="space-y-2">
+            <label
+              htmlFor="expense-description"
+              className="block text-ds-sm font-semibold text-ink"
+            >
+              Description
+            </label>
+            <input
+              id="expense-description"
+              type="text"
+              autoComplete="off"
+              placeholder="e.g. Dinner"
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              aria-invalid={errors.description ? true : undefined}
+              aria-describedby={errors.description ? "expense-description-error" : undefined}
+              className={inputClass}
+            />
+            {errors.description && (
+              <p id="expense-description-error" role="alert" className="text-ds-sm text-neg">
+                {errors.description}
+              </p>
+            )}
+          </div>
+
+          <div className="space-y-2">
+            <label htmlFor="expense-amount" className="block text-ds-sm font-semibold text-ink">
+              Amount
+            </label>
+            <div className="relative">
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-y-0 left-3 flex items-center text-base text-muted"
+              >
+                {currencySymbol(group.currency)}
+              </span>
+              <input
+                id="expense-amount"
+                type="text"
+                inputMode="decimal"
+                autoComplete="off"
+                placeholder="0.00"
+                value={amount}
+                onChange={(e) => setAmount(e.target.value)}
+                aria-invalid={errors.amount ? true : undefined}
+                aria-describedby={errors.amount ? "expense-amount-error" : undefined}
+                className={`${inputClass} pl-8`}
+              />
+            </div>
+            {errors.amount && (
+              <p id="expense-amount-error" role="alert" className="text-ds-sm text-neg">
+                {errors.amount}
+              </p>
+            )}
+          </div>
+
+          <fieldset className="space-y-2">
+            <legend className="mb-2 text-ds-sm font-semibold text-ink">Paid by</legend>
+            <div className="flex flex-wrap gap-2">
+              {group.people.map((person) => (
+                <label key={person.id} className="block">
+                  <input
+                    type="radio"
+                    name="paidBy"
+                    value={person.id}
+                    checked={paidBy === person.id}
+                    onChange={() => setPaidBy(person.id)}
+                    className="peer sr-only"
+                  />
+                  <span className={pillClass}>{person.name}</span>
+                </label>
+              ))}
+            </div>
+            {errors.paidBy && (
+              <p id="paid-by-error" role="alert" className="text-ds-sm text-neg">
+                {errors.paidBy}
+              </p>
+            )}
+          </fieldset>
+
+          <fieldset className="space-y-2">
+            <legend className="mb-2 text-ds-sm font-semibold text-ink">For whom</legend>
+            <div className="flex flex-wrap gap-2">
+              {group.people.map((person) => (
+                <label key={person.id} className="block">
+                  <input
+                    type="checkbox"
+                    value={person.id}
+                    checked={splitBetween.includes(person.id)}
+                    onChange={() => toggleSplitPerson(person.id)}
+                    className="peer sr-only"
+                  />
+                  <span className={pillClass}>{person.name}</span>
+                </label>
+              ))}
+            </div>
+            {errors.splitBetween && (
+              <p id="split-between-error" role="alert" className="text-ds-sm text-neg">
+                {errors.splitBetween}
+              </p>
+            )}
+          </fieldset>
+
+          {saveError && (
+            <p role="alert" className="rounded-card border border-neg bg-surface p-card text-neg">
+              {saveError}
+            </p>
+          )}
+
+          <button
+            type="submit"
+            className={
+              "inline-flex min-h-11 w-full items-center justify-center rounded-btn bg-accent px-4 " +
+              "text-ds-base font-semibold text-accent-contrast focus-visible:outline " +
+              "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+            }
+          >
+            Add expense
+          </button>
+        </form>
+      </section>
+
+      <section aria-labelledby="expenses-heading" className="flex flex-col gap-3">
+        <h2 id="expenses-heading" className="font-heading text-lg text-ink">
+          Expenses
+        </h2>
+        {group.expenses.length === 0 ? (
+          <div
+            data-testid="expenses-empty"
+            className="rounded-card border border-default bg-surface p-card"
+          >
+            <p className="text-ds-base font-semibold text-ink">No expenses yet</p>
+            <p className="mt-1 text-ds-sm text-muted">
+              Add the first expense above to record who paid and who it was for.
+            </p>
+          </div>
+        ) : (
+          <ul
+            data-testid="expenses-list"
+            className="divide-y divide-row rounded-card border border-default bg-surface"
+          >
+            {group.expenses.map((expense) => {
+              const payerName = peopleById.get(expense.paidBy) ?? "Someone";
+              const splitNames = expense.splitBetween
+                .map((id) => peopleById.get(id))
+                .filter((name): name is string => name !== undefined);
+              const splitText =
+                splitNames.length === 0
+                  ? "for unknown people"
+                  : splitNames.length === group.people.length
+                    ? `for everyone (${peopleCount(group.people.length)})`
+                    : `for ${splitNames.join(", ")}`;
+              return (
+                <li
+                  key={expense.id}
+                  className="flex items-start justify-between gap-4 px-card py-3"
+                >
+                  <div className="min-w-0">
+                    <p className="break-words text-ds-base font-semibold text-ink">
+                      {expense.description}
+                    </p>
+                    <p className="text-ds-sm text-muted">
+                      Paid by <span className="text-ink">{payerName}</span>
+                      <span aria-hidden="true"> · </span>
+                      <span>{splitText}</span>
+                    </p>
+                  </div>
+                  <p className="shrink-0 text-ds-base font-semibold text-ink">
+                    {formatMoney(expense.amountMinor, group.currency)}
+                  </p>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </section>
+    </main>
+  );
+}
