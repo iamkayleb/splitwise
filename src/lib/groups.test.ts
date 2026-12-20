@@ -27,6 +27,7 @@ describe("createGroup", () => {
           { id: "id-3", name: "Bayo" },
           { id: "id-4", name: "Chi" },
         ],
+        expenses: [],
       },
     });
   });

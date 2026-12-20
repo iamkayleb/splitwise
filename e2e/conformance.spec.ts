@@ -73,7 +73,28 @@ type Audit = {
  * because `background-color` on the element itself is usually transparent and
  * tells you nothing about what the text sits on.
  */
-async function audit(page: Page, path: string, minTouch: number): Promise<Audit> {
+type EnforcedRoute = {
+  path: string;
+  name: string;
+  auth: boolean;
+  localStorage?: Record<string, string>;
+};
+
+const enforcedRoutes: EnforcedRoute[] = spec.routes.enforced;
+
+async function audit(
+  page: Page,
+  path: string,
+  minTouch: number,
+  localStorage?: Record<string, string>,
+): Promise<Audit> {
+  if (localStorage) {
+    await page.addInitScript((entries: Record<string, string>) => {
+      for (const [key, value] of Object.entries(entries)) {
+        window.localStorage.setItem(key, value);
+      }
+    }, localStorage);
+  }
   await page.goto(path, { waitUntil: "networkidle" }).catch(() => {});
   await page.waitForLoadState("domcontentloaded");
 
@@ -141,11 +162,16 @@ async function audit(page: Page, path: string, minTouch: number): Promise<Audit>
 
 test.use({ viewport: { width: spec.viewport.width, height: spec.viewport.height } });
 
-for (const route of spec.routes.enforced) {
+for (const route of enforcedRoutes) {
   test(`[AC-DESIGN] ${route.path} (${route.name}) conforms to the design spec`, async ({
     page,
   }) => {
-    const result = await audit(page, route.path, spec.rules.minTouchTargetPx.value);
+    const result = await audit(
+      page,
+      route.path,
+      spec.rules.minTouchTargetPx.value,
+      route.localStorage,
+    );
     const violations: string[] = [];
 
     const bodyRgb = parseRgb(result.bodyBackground);
@@ -209,11 +235,16 @@ for (const route of spec.routes.enforced) {
  * health right up until someone looked. This one asserts its own reach.
  */
 test("[AC-DESIGN] the conformance suite actually inspects the pages", async ({ page }) => {
-  expect(spec.routes.enforced.length, "no routes are enforced").toBeGreaterThan(0);
+  expect(enforcedRoutes.length, "no routes are enforced").toBeGreaterThan(0);
 
-  const first = spec.routes.enforced[0];
+  const first = enforcedRoutes[0];
   if (!first) throw new Error("design-system/spec.json enforces no routes");
-  const result = await audit(page, first.path, spec.rules.minTouchTargetPx.value);
+  const result = await audit(
+    page,
+    first.path,
+    spec.rules.minTouchTargetPx.value,
+    first.localStorage,
+  );
 
   expect(
     result.text.length,

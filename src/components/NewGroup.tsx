@@ -1,21 +1,11 @@
 import { useEffect, useState, type FormEvent } from "react";
 
 import { createGroup, type Group, type GroupDraftErrors } from "../lib/groups";
+import { newId } from "../lib/id";
 import { CURRENCIES, currencySymbol, type Currency } from "../lib/money";
 
 /** Empty rows to start with: enough for a typical group without tapping "Add". */
 const STARTING_ROWS = 3;
-
-/**
- * `crypto.randomUUID` exists only in secure contexts, and a phone opening the
- * dev server over the local network is not one.
- */
-function newId(): string {
-  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
-    return crypto.randomUUID();
-  }
-  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
-}
 
 // Inputs use text-base (16px) rather than text-ds-base: below 16px, iOS Safari
 // zooms the page when an input takes focus.

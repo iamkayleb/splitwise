@@ -13,6 +13,16 @@ const lagos: Group = {
     { id: "p2", name: "Bayo" },
     { id: "p3", name: "Chi" },
   ],
+  expenses: [
+    {
+      id: "e1",
+      description: "Dinner",
+      amountMinor: 900000,
+      paidBy: "p1",
+      splitBetween: ["p1", "p2", "p3"],
+      createdAt: "2026-12-20T00:00:00.000Z",
+    },
+  ],
 };
 
 const flat: Group = {
@@ -23,6 +33,7 @@ const flat: Group = {
     { id: "p4", name: "Dee" },
     { id: "p5", name: "Eze" },
   ],
+  expenses: [],
 };
 
 afterEach(() => {
@@ -68,12 +79,24 @@ describe("storage", () => {
     }
   });
 
+  it("loads a stored group without expenses with an empty expense list", () => {
+    const legacy = {
+      id: "g1",
+      name: "Lagos trip",
+      currency: "NGN",
+      people: lagos.people,
+    };
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ version: 1, groups: [legacy] }));
+    expect(loadGroups()).toEqual([{ ...legacy, expenses: [] }]);
+  });
+
   it("drops a stored group that is not the shape this version writes", () => {
     const broken = { ...lagos, id: "g3", currency: "JPY" };
     const noPeople = { id: "g4", name: "x", currency: "USD" };
+    const badExpenses = { ...flat, id: "g5", expenses: [{ id: "bad" }] };
     localStorage.setItem(
       STORAGE_KEY,
-      JSON.stringify({ version: 1, groups: [lagos, broken, noPeople, flat] }),
+      JSON.stringify({ version: 1, groups: [lagos, broken, noPeople, badExpenses, flat] }),
     );
     expect(loadGroups()).toEqual([lagos, flat]);
   });

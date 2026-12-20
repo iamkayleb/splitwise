@@ -40,13 +40,39 @@ describe("App", () => {
           { id: "p1", name: "Ada" },
           { id: "p2", name: "Bayo" },
         ],
+        expenses: [],
       },
     ]);
     render(<App />);
     expect(screen.queryByTestId("groups-empty")).toBeNull();
     expect(screen.getByText("Lagos trip")).toBeTruthy();
+    expect(screen.getByRole("link", { name: /Lagos trip/ }).getAttribute("href")).toBe(
+      "#/groups/g1",
+    );
     expect(screen.getByText("2 people")).toBeTruthy();
     expect(screen.getAllByRole("link", { name: "New group" })).toHaveLength(1);
+  });
+
+  it("opens a group page from #/groups/<id> and shows Group not found for an unknown id", () => {
+    saveGroups([
+      {
+        id: "g1",
+        name: "Lagos trip",
+        currency: "NGN",
+        people: [
+          { id: "p1", name: "Ada" },
+          { id: "p2", name: "Bayo" },
+        ],
+        expenses: [],
+      },
+    ]);
+    window.location.hash = "#/groups/g1";
+    render(<App />);
+    expect(screen.getByRole("heading", { level: 1, name: "Lagos trip" })).toBeTruthy();
+
+    goTo("#/groups/missing-id");
+    expect(screen.getByRole("heading", { level: 1, name: "Group not found" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "All groups" }).getAttribute("href")).toBe("#/");
   });
 
   it("shows the new-group screen at #/new and goes home after saving", () => {

@@ -1,18 +1,29 @@
 import { useEffect, useState } from "react";
 
+import { GroupPage } from "./components/GroupPage";
 import { NewGroup } from "./components/NewGroup";
-import { peopleCount, type Group } from "./lib/groups";
+import { peopleCount, type Expense, type Group } from "./lib/groups";
 import { loadGroups, saveGroups } from "./lib/storage";
 
-type Route = "home" | "new";
+type Route = { screen: "home" } | { screen: "new" } | { screen: "group"; id: string };
 
 /**
- * Hash routes (`#/new`), so every screen works under the GitHub Pages
- * sub-path without a server to rewrite URLs. Anything unrecognised is home,
- * which always offers a next step.
+ * Hash routes (`#/new`, `#/groups/<id>`), so every screen works under the
+ * GitHub Pages sub-path without a server to rewrite URLs. Anything
+ * unrecognised is home, which always offers a next step.
  */
 function currentRoute(): Route {
-  return window.location.hash === "#/new" ? "new" : "home";
+  const hash = window.location.hash;
+  if (hash === "#/new") return { screen: "new" };
+  const match = /^#\/groups\/(.+)$/.exec(hash);
+  if (match && match[1]) {
+    try {
+      return { screen: "group", id: decodeURIComponent(match[1]) };
+    } catch {
+      return { screen: "group", id: match[1] };
+    }
+  }
+  return { screen: "home" };
 }
 
 /** The app shell: picks the screen for the current hash. */
@@ -35,7 +46,20 @@ export function App() {
     window.location.hash = "#/";
   }
 
-  return route === "new" ? <NewGroup onCreate={addGroup} /> : <Home groups={groups} />;
+  function addExpense(groupId: string, expense: Expense) {
+    const next = loadGroups().map((group) =>
+      group.id === groupId ? { ...group, expenses: [expense, ...group.expenses] } : group,
+    );
+    saveGroups(next);
+    setGroups(next);
+  }
+
+  if (route.screen === "new") return <NewGroup onCreate={addGroup} />;
+  if (route.screen === "group") {
+    const group = groups.find((g) => g.id === route.id);
+    return <GroupPage key={route.id} group={group} onAddExpense={addExpense} />;
+  }
+  return <Home groups={groups} />;
 }
 
 function NewGroupLink() {
@@ -93,13 +117,27 @@ function Home({ groups }: { groups: Group[] }) {
             className="divide-y divide-row rounded-card border border-default bg-surface"
           >
             {groups.map((group) => (
-              <li key={group.id} className="px-card py-3">
-                <p className="text-ds-base font-semibold text-ink">{group.name}</p>
-                <p className="text-ds-sm text-muted">
-                  <span>{peopleCount(group.people.length)}</span>
-                  <span aria-hidden="true"> · </span>
-                  <span>{group.currency}</span>
-                </p>
+              <li key={group.id}>
+                <a
+                  href={`#/groups/${encodeURIComponent(group.id)}`}
+                  className={
+                    "flex min-h-11 items-center justify-between gap-4 px-card py-3 " +
+                    "focus-visible:outline focus-visible:outline-2 " +
+                    "focus-visible:outline-offset-[-2px] focus-visible:outline-accent"
+                  }
+                >
+                  <div>
+                    <p className="text-ds-base font-semibold text-ink">{group.name}</p>
+                    <p className="text-ds-sm text-muted">
+                      <span>{peopleCount(group.people.length)}</span>
+                      <span aria-hidden="true"> · </span>
+                      <span>{group.currency}</span>
+                    </p>
+                  </div>
+                  <span aria-hidden="true" className="text-ds-sm text-muted">
+                    Open
+                  </span>
+                </a>
               </li>
             ))}
           </ul>

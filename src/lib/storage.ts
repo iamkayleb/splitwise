@@ -1,5 +1,7 @@
-import type { Group, Person } from "./groups";
+import type { Expense, Group, Person } from "./groups";
 import { isCurrency } from "./money";
+
+export type { Expense, Group, Person };
 
 /**
  * The only module that reaches browser storage.
@@ -26,15 +28,51 @@ function isPerson(value: unknown): value is Person {
   return isRecord(value) && typeof value.id === "string" && typeof value.name === "string";
 }
 
-function isGroup(value: unknown): value is Group {
+function isExpense(value: unknown): value is Expense {
   return (
     isRecord(value) &&
     typeof value.id === "string" &&
-    typeof value.name === "string" &&
-    isCurrency(value.currency) &&
-    Array.isArray(value.people) &&
-    value.people.every(isPerson)
+    typeof value.description === "string" &&
+    typeof value.amountMinor === "number" &&
+    Number.isSafeInteger(value.amountMinor) &&
+    value.amountMinor > 0 &&
+    typeof value.paidBy === "string" &&
+    Array.isArray(value.splitBetween) &&
+    value.splitBetween.every((id) => typeof id === "string") &&
+    typeof value.createdAt === "string"
   );
+}
+
+function parseGroup(value: unknown): Group | null {
+  if (
+    !isRecord(value) ||
+    typeof value.id !== "string" ||
+    typeof value.name !== "string" ||
+    !isCurrency(value.currency) ||
+    !Array.isArray(value.people) ||
+    !value.people.every(isPerson)
+  ) {
+    return null;
+  }
+  if (value.expenses === undefined) {
+    return {
+      id: value.id,
+      name: value.name,
+      currency: value.currency,
+      people: value.people,
+      expenses: [],
+    };
+  }
+  if (!Array.isArray(value.expenses) || !value.expenses.every(isExpense)) {
+    return null;
+  }
+  return {
+    id: value.id,
+    name: value.name,
+    currency: value.currency,
+    people: value.people,
+    expenses: value.expenses,
+  };
 }
 
 function storage(): Storage | null {
@@ -65,7 +103,7 @@ export function loadGroups(): Group[] {
   if (!isRecord(parsed) || parsed.version !== STORAGE_VERSION) return [];
   if (!Array.isArray(parsed.groups)) return [];
   // A group that is not the shape this version writes cannot be shown safely.
-  return parsed.groups.filter(isGroup);
+  return parsed.groups.map(parseGroup).filter((group): group is Group => group !== null);
 }
 
 /**

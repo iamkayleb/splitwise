@@ -8,11 +8,21 @@ import type { Currency } from "./money";
  */
 export type Person = { id: string; name: string };
 
+export type Expense = {
+  id: string;
+  description: string;
+  amountMinor: number;
+  paidBy: string;
+  splitBetween: string[];
+  createdAt: string;
+};
+
 export type Group = {
   id: string;
   name: string;
   currency: Currency;
   people: Person[];
+  expenses: Expense[];
 };
 
 /** What a person filled in on the new-group screen, before it is checked. */
@@ -70,6 +80,7 @@ export function createGroup(draft: GroupDraft, newId: () => string): CreateGroup
       name,
       currency: draft.currency,
       people: people.map((p) => ({ id: newId(), name: p })),
+      expenses: [],
     },
   };
 }
