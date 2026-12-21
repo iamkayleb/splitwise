@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import { createExpense, type ExpenseDraft } from "./expenses";
-import type { Person } from "./groups";
+import { createExpense, removeExpense, type ExpenseDraft } from "./expenses";
+import type { Expense, Group, Person } from "./groups";
 
 const people: Person[] = [
   { id: "p1", name: "Ada" },
@@ -82,5 +82,55 @@ describe("createExpense", () => {
       "paidBy",
       "splitBetween",
     ]);
+  });
+});
+
+describe("removeExpense", () => {
+  const expense = (id: string, description: string): Expense => ({
+    id,
+    description,
+    amountMinor: 100,
+    paidBy: "p1",
+    splitBetween: ["p1", "p2"],
+    createdAt: "2026-12-20T00:00:00.000Z",
+  });
+
+  const group = (): Group => ({
+    id: "g1",
+    name: "Lagos trip",
+    currency: "NGN",
+    people,
+    expenses: [expense("e1", "Dinner"), expense("e2", "Taxi"), expense("e3", "Hotel")],
+  });
+
+  it("[AC-4] removes exactly the named expense and keeps the others in their order", () => {
+    const result = removeExpense(group(), "e2");
+    expect(result.expenses.map((e) => e.id)).toEqual(["e1", "e3"]);
+    expect(result.expenses).toEqual([expense("e1", "Dinner"), expense("e3", "Hotel")]);
+    expect({ ...result, expenses: [] }).toEqual({ ...group(), expenses: [] });
+  });
+
+  it("[AC-4] does not change the group passed in", () => {
+    const input = group();
+    const snapshot = structuredClone(input);
+    const originalExpenses = input.expenses;
+
+    const result = removeExpense(input, "e1");
+
+    expect(input).toEqual(snapshot);
+    expect(input.expenses).toBe(originalExpenses);
+    expect(result).not.toBe(input);
+  });
+
+  it("[AC-4] returns the group unchanged for an unknown id", () => {
+    const input = group();
+    const result = removeExpense(input, "missing");
+    expect(result).toBe(input);
+    expect(result).toEqual(group());
+  });
+
+  it("removes the last expense, leaving an empty list", () => {
+    const only = { ...group(), expenses: [expense("e1", "Dinner")] };
+    expect(removeExpense(only, "e1").expenses).toEqual([]);
   });
 });
