@@ -61,7 +61,37 @@ describe("GroupPage", () => {
     render(<GroupPage group={selfPaid} onAddExpense={vi.fn()} />);
     const settleAfter = screen.getByRole("region", { name: "Settle up" });
     expect(within(settleAfter).getByText("Everyone is settled up")).toBeTruthy();
+    expect(
+      within(settleAfter).getByText("All balances are zero, so no payments are needed."),
+    ).toBeTruthy();
     expect(within(settleAfter).queryByRole("listitem")).toBeNull();
+
+    cleanup();
+    const cancelling: Group = {
+      ...group,
+      expenses: [
+        {
+          id: "e1",
+          description: "Lunch",
+          amountMinor: 1000,
+          paidBy: "p1",
+          splitBetween: ["p1", "p2"],
+          createdAt: "2026-12-20T00:00:00.000Z",
+        },
+        {
+          id: "e2",
+          description: "Drinks",
+          amountMinor: 1000,
+          paidBy: "p2",
+          splitBetween: ["p1", "p2"],
+          createdAt: "2026-12-20T00:01:00.000Z",
+        },
+      ],
+    };
+    render(<GroupPage group={cancelling} onAddExpense={vi.fn()} />);
+    const settleCancelling = screen.getByRole("region", { name: "Settle up" });
+    expect(within(settleCancelling).getByText("Everyone is settled up")).toBeTruthy();
+    expect(within(settleCancelling).queryByRole("listitem")).toBeNull();
   });
 
   it("lists every person's balance in the group's order and shows the settle-up plan below", () => {

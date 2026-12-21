@@ -145,6 +145,56 @@ describe("settleUp", () => {
     expect(payments).toHaveLength(4);
   });
 
+  it("[AC-3] returns identical output regardless of Map insertion order when group order is fixed", () => {
+    const order = ["ada", "bayo", "chi", "dayo"];
+    const forward = new Map<string, number>([
+      ["ada", 450000],
+      ["bayo", -150000],
+      ["chi", -300000],
+    ]);
+    const reversed = new Map<string, number>([
+      ["chi", -300000],
+      ["bayo", -150000],
+      ["ada", 450000],
+    ]);
+
+    const expected = settleUp(forward, order);
+    assertValidSettlement(forward, order, expected);
+    // "dayo" is in `order` but omitted from `balances`, treated as 0.
+    expect(settleUp(reversed, order)).toEqual(expected);
+  });
+
+  it("[AC-3] breaks equal-amount ties deterministically using the group order", () => {
+    // Creditor appears before debtor in exact-pair matching, plus equal-amount sorting by `from`.
+    const byFrom = settleUp(
+      new Map([
+        ["a", 300],
+        ["b", -300],
+        ["c", -300],
+        ["d", 300],
+      ]),
+      ["a", "b", "c", "d"],
+    );
+    expect(byFrom).toEqual([
+      { from: "b", to: "a", amountMinor: 300 },
+      { from: "c", to: "d", amountMinor: 300 },
+    ]);
+
+    // Equal-amount payments with the same debtor sort by creditor order.
+    const byTo = settleUp(
+      new Map([
+        ["a", -600],
+        ["b", 300],
+        ["c", 300],
+      ]),
+      ["a", "b", "c"],
+    );
+    expect(byTo).toEqual([
+      { from: "a", to: "b", amountMinor: 300 },
+      { from: "a", to: "c", amountMinor: 300 },
+    ]);
+  });
+
   it("rejects non-integer balances or balances that do not sum to zero", () => {
     expect(() => settleUp(new Map([["a", 10.5]]), ["a"])).toThrow(RangeError);
     expect(() =>
