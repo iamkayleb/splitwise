@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 
 import { computeBalances } from "../lib/balances";
 import { createExpense, type ExpenseDraftErrors } from "../lib/expenses";
@@ -16,6 +16,11 @@ const secondaryLinkClass =
   "px-4 text-ds-sm font-semibold text-ink focus-visible:outline focus-visible:outline-2 " +
   "focus-visible:outline-accent";
 
+const dangerButtonClass =
+  "inline-flex min-h-11 items-center justify-center rounded-btn border border-neg " +
+  "px-4 text-ds-sm font-semibold text-neg focus-visible:outline focus-visible:outline-2 " +
+  "focus-visible:outline-accent";
+
 const pillClass =
   "flex min-h-11 cursor-pointer items-center justify-center rounded-btn border border-row " +
   "bg-input px-4 text-ds-base font-semibold text-ink peer-checked:border-accent " +
@@ -26,10 +31,12 @@ type Props = {
   group: Group | undefined;
   /** Stores the new expense in the group. Throws when the browser refuses to store it. */
   onAddExpense: (groupId: string, expense: Expense) => void;
+  /** Removes the expense from the group. Throws when the browser refuses to store the change. */
+  onDeleteExpense: (groupId: string, expenseId: string) => void;
 };
 
 /** The `#/groups/<id>` screen: see who is owed and who owes, add an expense, see the expenses. */
-export function GroupPage({ group, onAddExpense }: Props) {
+export function GroupPage({ group, onAddExpense, onDeleteExpense }: Props) {
   const [description, setDescription] = useState("");
   const [amount, setAmount] = useState("");
   const [paidBy, setPaidBy] = useState(() => group?.people[0]?.id ?? "");
@@ -38,6 +45,18 @@ export function GroupPage({ group, onAddExpense }: Props) {
   );
   const [errors, setErrors] = useState<ExpenseDraftErrors>({});
   const [saveError, setSaveError] = useState<string | null>(null);
+  // The one expense row asking "Delete this expense?", if any.
+  const [confirmingId, setConfirmingId] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  // Where focus goes once the next render has put that element on the page,
+  // because the delete controls it moves between replace one another.
+  const focusAfterRender = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (focusAfterRender.current === null) return;
+    document.getElementById(focusAfterRender.current)?.focus();
+    focusAfterRender.current = null;
+  });
 
   if (!group) {
     return (
@@ -111,6 +130,32 @@ export function GroupPage({ group, onAddExpense }: Props) {
       setSaveError(
         "Your expense was not saved: this browser refused to store it. Allow this site to " +
           "store data (it is turned off in some private windows), then save again.",
+      );
+    }
+  }
+
+  function askToDelete(expenseId: string) {
+    setDeleteError(null);
+    setConfirmingId(expenseId);
+    focusAfterRender.current = `cancel-delete-${expenseId}`;
+  }
+
+  function cancelDelete(expenseId: string) {
+    setConfirmingId(null);
+    focusAfterRender.current = `delete-expense-${expenseId}`;
+  }
+
+  function confirmDelete(expenseId: string) {
+    if (!group) return;
+    try {
+      onDeleteExpense(group.id, expenseId);
+      setDeleteError(null);
+      setConfirmingId(null);
+      focusAfterRender.current = "expenses-heading";
+    } catch {
+      setDeleteError(
+        "The expense was not deleted: this browser refused to store the change. Allow this " +
+          "site to store data (it is turned off in some private windows), then delete it again.",
       );
     }
   }
@@ -359,9 +404,18 @@ export function GroupPage({ group, onAddExpense }: Props) {
       </section>
 
       <section aria-labelledby="expenses-heading" className="flex flex-col gap-3">
-        <h2 id="expenses-heading" className="font-heading text-lg text-ink">
+        <h2
+          id="expenses-heading"
+          tabIndex={-1}
+          className="font-heading text-lg text-ink focus:outline-none"
+        >
           Expenses
         </h2>
+        {deleteError && (
+          <p role="alert" className="rounded-card border border-neg bg-surface p-card text-neg">
+            {deleteError}
+          </p>
+        )}
         {group.expenses.length === 0 ? (
           <div
             data-testid="expenses-empty"
@@ -389,23 +443,63 @@ export function GroupPage({ group, onAddExpense }: Props) {
                     ? `for everyone (${peopleCount(group.people.length)})`
                     : `for ${splitNames.join(", ")}`;
               return (
-                <li
-                  key={expense.id}
-                  className="flex items-start justify-between gap-4 px-card py-3"
-                >
-                  <div className="min-w-0">
-                    <p className="break-words text-ds-base font-semibold text-ink">
-                      {expense.description}
-                    </p>
-                    <p className="text-ds-sm text-muted">
-                      Paid by <span className="text-ink">{payerName}</span>
-                      <span aria-hidden="true"> · </span>
-                      <span>{splitText}</span>
+                <li key={expense.id} className="flex flex-col gap-3 px-card py-3">
+                  <div className="flex items-start justify-between gap-4">
+                    <div className="min-w-0">
+                      <p className="break-words text-ds-base font-semibold text-ink">
+                        {expense.description}
+                      </p>
+                      <p className="text-ds-sm text-muted">
+                        Paid by <span className="text-ink">{payerName}</span>
+                        <span aria-hidden="true"> · </span>
+                        <span>{splitText}</span>
+                      </p>
+                    </div>
+                    <p className="shrink-0 text-ds-base font-semibold text-ink">
+                      {formatMoney(expense.amountMinor, group.currency)}
                     </p>
                   </div>
-                  <p className="shrink-0 text-ds-base font-semibold text-ink">
-                    {formatMoney(expense.amountMinor, group.currency)}
-                  </p>
+                  {confirmingId === expense.id ? (
+                    <div
+                      role="group"
+                      aria-labelledby={`confirm-delete-${expense.id}`}
+                      className="flex flex-wrap items-center justify-end gap-2"
+                    >
+                      <p
+                        id={`confirm-delete-${expense.id}`}
+                        className="mr-auto text-ds-sm font-semibold text-ink"
+                      >
+                        Delete this expense?
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => confirmDelete(expense.id)}
+                        className={dangerButtonClass}
+                      >
+                        Delete
+                      </button>
+                      <button
+                        type="button"
+                        id={`cancel-delete-${expense.id}`}
+                        onClick={() => cancelDelete(expense.id)}
+                        className={secondaryLinkClass}
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="flex justify-end">
+                      <button
+                        type="button"
+                        id={`delete-expense-${expense.id}`}
+                        aria-label={`Delete ${expense.description}`}
+                        onClick={() => askToDelete(expense.id)}
+                        className={secondaryLinkClass}
+                      >
+                        Delete
+                      </button>
+                    </div>
+                  )}
                 </li>
               );
             })}

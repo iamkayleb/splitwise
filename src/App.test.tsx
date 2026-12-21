@@ -130,4 +130,36 @@ describe("App", () => {
     expect(items[1]?.textContent).toContain("Dinner");
     expect(loadGroups()[0]?.expenses.map((e) => e.description)).toEqual(["Taxi", "Dinner"]);
   });
+
+  it("deletes an expense after confirming, and persists the deletion", () => {
+    const expense = (id: string, description: string) => ({
+      id,
+      description,
+      amountMinor: 100000,
+      paidBy: "p1",
+      splitBetween: ["p1", "p2"],
+      createdAt: "2026-12-20T00:00:00.000Z",
+    });
+    saveGroups([
+      {
+        id: "g1",
+        name: "Lagos trip",
+        currency: "NGN",
+        people: [
+          { id: "p1", name: "Ada" },
+          { id: "p2", name: "Bayo" },
+        ],
+        expenses: [expense("e1", "Dinner"), expense("e2", "Taxi")],
+      },
+    ]);
+    window.location.hash = "#/groups/g1";
+    render(<App />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Delete Taxi" }));
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+
+    expect(screen.queryByText("Taxi")).toBeNull();
+    expect(screen.getByText("Dinner")).toBeTruthy();
+    expect(loadGroups()[0]?.expenses.map((e) => e.id)).toEqual(["e1"]);
+  });
 });
