@@ -34,7 +34,7 @@
         "name": "group page",
         "auth": false,
         "localStorage": {
-          "fairshare": "{\"version\":1,\"groups\":[{\"id\":\"conformance-group\",\"name\":\"Lagos trip\",\"currency\":\"NGN\",\"people\":[{\"id\":\"p1\",\"name\":\"Ada\"},{\"id\":\"p2\",\"name\":\"Bayo\"},{\"id\":\"p3\",\"name\":\"Chi\"}],\"expenses\":[{\"id\":\"e1\",\"description\":\"Dinner\",\"amountMinor\":900000,\"paidBy\":\"p1\",\"splitBetween\":[\"p1\",\"p2\",\"p3\"],\"createdAt\":\"2026-12-20T00:00:00.000Z\"}]}]}"
+          "fairshare": "{\"version\":1,\"groups\":[{\"id\":\"conformance-group\",\"name\":\"Lagos trip\",\"currency\":\"NGN\",\"people\":[{\"id\":\"p1\",\"name\":\"Ada\"},{\"id\":\"p2\",\"name\":\"Bayo\"},{\"id\":\"p3\",\"name\":\"Chi\"}],\"expenses\":[{\"id\":\"e1\",\"description\":\"Dinner\",\"amountMinor\":900000,\"paidBy\":\"p1\",\"splitBetween\":[\"p1\",\"p2\",\"p3\"],\"createdAt\":\"2026-12-20T00:00:00.000Z\"},{\"id\":\"e2\",\"description\":\"Taxi\",\"amountMinor\":300000,\"paidBy\":\"p2\",\"splitBetween\":[\"p1\",\"p2\"],\"createdAt\":\"2026-12-20T00:01:00.000Z\"}]}]}"
         }
       }
     ],
