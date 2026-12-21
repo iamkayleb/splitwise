@@ -471,21 +471,23 @@ export function GroupPage({ group, onAddExpense, onDeleteExpense }: Props) {
                       >
                         Delete this expense?
                       </p>
-                      <button
-                        type="button"
-                        onClick={() => confirmDelete(expense.id)}
-                        className={dangerButtonClass}
-                      >
-                        Delete
-                      </button>
-                      <button
-                        type="button"
-                        id={`cancel-delete-${expense.id}`}
-                        onClick={() => cancelDelete(expense.id)}
-                        className={secondaryLinkClass}
-                      >
-                        Cancel
-                      </button>
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          onClick={() => confirmDelete(expense.id)}
+                          className={dangerButtonClass}
+                        >
+                          Delete
+                        </button>
+                        <button
+                          type="button"
+                          id={`cancel-delete-${expense.id}`}
+                          onClick={() => cancelDelete(expense.id)}
+                          className={secondaryLinkClass}
+                        >
+                          Cancel
+                        </button>
+                      </div>
                     </div>
                   ) : (
                     <div className="flex justify-end">
