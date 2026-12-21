@@ -5,6 +5,7 @@ import { createExpense, type ExpenseDraftErrors } from "../lib/expenses";
 import { peopleCount, type Expense, type Group } from "../lib/groups";
 import { newId } from "../lib/id";
 import { currencySymbol, formatMoney } from "../lib/money";
+import { settleUp } from "../lib/settle";
 
 const inputClass =
   "block min-h-11 w-full rounded-input border border-row bg-input px-control-x py-control-y " +
@@ -68,6 +69,10 @@ export function GroupPage({ group, onAddExpense }: Props) {
 
   const peopleById = new Map(group.people.map((person) => [person.id, person.name]));
   const balances = computeBalances(group);
+  const payments = settleUp(
+    balances,
+    group.people.map((person) => person.id),
+  );
 
   function toggleSplitPerson(personId: string) {
     setSplitBetween((current) =>
@@ -171,6 +176,50 @@ export function GroupPage({ group, onAddExpense }: Props) {
                   ) : (
                     <span className="shrink-0 text-ds-base text-muted">is settled up</span>
                   )}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </section>
+
+      <section aria-labelledby="settle-up-heading" className="flex flex-col gap-3">
+        <h2 id="settle-up-heading" className="font-heading text-lg text-ink">
+          Settle up
+        </h2>
+        {payments.length === 0 ? (
+          <div
+            data-testid="settle-empty"
+            className="rounded-card border border-default bg-surface p-card"
+          >
+            <p className="text-ds-base font-semibold text-ink">Everyone is settled up</p>
+            <p className="mt-1 text-ds-sm text-muted">
+              {group.expenses.length === 0
+                ? "Add an expense below to see who should pay whom."
+                : "All balances are zero, so no payments are needed."}
+            </p>
+          </div>
+        ) : (
+          <ul
+            data-testid="settle-list"
+            className="divide-y divide-row rounded-card border border-default bg-surface"
+          >
+            {payments.map((payment) => {
+              const fromName = peopleById.get(payment.from) ?? "Someone";
+              const toName = peopleById.get(payment.to) ?? "Someone";
+              return (
+                <li
+                  key={`${payment.from}-${payment.to}`}
+                  className="flex items-baseline justify-between gap-4 px-card py-3"
+                >
+                  <span className="min-w-0 break-words text-ds-base text-ink">
+                    <span className="font-semibold">{fromName}</span>{" "}
+                    <span className="text-muted">pays</span>{" "}
+                    <span className="font-semibold">{toName}</span>
+                  </span>{" "}
+                  <span className="shrink-0 text-ds-base font-semibold text-accent">
+                    {formatMoney(payment.amountMinor, group.currency)}
+                  </span>
                 </li>
               );
             })}

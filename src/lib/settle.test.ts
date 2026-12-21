@@ -1,0 +1,160 @@
+import { describe, expect, it } from "vitest";
+
+import { settleUp, type Payment } from "./settle";
+
+function applyPayments(balances: Map<string, number>, payments: Payment[]): Map<string, number> {
+  const after = new Map(balances);
+  for (const payment of payments) {
+    after.set(payment.from, (after.get(payment.from) ?? 0) + payment.amountMinor);
+    after.set(payment.to, (after.get(payment.to) ?? 0) - payment.amountMinor);
+  }
+  return after;
+}
+
+function assertValidSettlement(
+  balances: Map<string, number>,
+  order: string[],
+  payments: Payment[],
+) {
+  for (const payment of payments) {
+    expect(Number.isInteger(payment.amountMinor)).toBe(true);
+    expect(payment.amountMinor).toBeGreaterThan(0);
+    expect(payment.from).not.toBe(payment.to);
+  }
+
+  const settled = applyPayments(balances, payments);
+  for (const value of settled.values()) {
+    expect(value).toBe(0);
+  }
+
+  // Deterministic: repeating the call produces identical output.
+  expect(settleUp(new Map(balances), [...order])).toEqual(payments);
+}
+
+describe("settleUp", () => {
+  it("[AC-3] settles Lagos trip balances to zero with positive integers and no self-payments", () => {
+    const balances = new Map([
+      ["ada", 450000],
+      ["bayo", -150000],
+      ["chi", -300000],
+    ]);
+    const order = ["ada", "bayo", "chi"];
+
+    const payments = settleUp(balances, order);
+    assertValidSettlement(balances, order, payments);
+    expect(payments).toEqual([
+      { from: "chi", to: "ada", amountMinor: 300000 },
+      { from: "bayo", to: "ada", amountMinor: 150000 },
+    ]);
+  });
+
+  it("[AC-3] returns an empty plan when everyone is already settled up", () => {
+    const balances = new Map([
+      ["ada", 0],
+      ["bayo", 0],
+      ["chi", 0],
+    ]);
+    const order = ["ada", "bayo", "chi"];
+
+    const payments = settleUp(balances, order);
+    expect(payments).toEqual([]);
+    assertValidSettlement(balances, order, payments);
+  });
+
+  it("[AC-3] satisfies invariants across uneven splits, extra ids, and varied group sizes", () => {
+    const cases: Array<{ balances: [string, number][]; order: string[] }> = [
+      { balances: [], order: [] },
+      {
+        balances: [
+          ["a", 666],
+          ["b", -333],
+          ["c", -333],
+        ],
+        order: ["a", "b", "c"],
+      },
+      {
+        balances: [
+          ["a", -125],
+          ["b", -275],
+          ["c", -400],
+          ["d", 300],
+          ["e", 500],
+        ],
+        order: ["a", "b", "c", "d", "e"],
+      },
+      {
+        // Includes an id missing from `order`, a zero balance, and duplicate ids in `order`.
+        balances: [
+          ["a", 0],
+          ["b", 1000],
+          ["gone", -1000],
+        ],
+        order: ["a", "b", "a"],
+      },
+      {
+        // 17+ non-zero entries without exact opposite pairs exercises the greedy fallback.
+        balances: [
+          ...Array.from({ length: 16 }, (_, i) => [`d${i}`, -(100 + i)] as [string, number]),
+          ["creditor", 16 * 100 + (15 * 16) / 2],
+        ],
+        order: [...Array.from({ length: 16 }, (_, i) => `d${i}`), "creditor"],
+      },
+    ];
+
+    for (const testCase of cases) {
+      const balances = new Map(testCase.balances);
+      const payments = settleUp(balances, testCase.order);
+      assertValidSettlement(balances, testCase.order, payments);
+    }
+  });
+
+  it("[AC-4] finds the minimum number of payments (3 instead of greedy 4)", () => {
+    const balances = new Map([
+      ["A", -400],
+      ["B", 400],
+      ["C", -300],
+      ["D", -200],
+      ["E", 500],
+    ]);
+    const order = ["A", "B", "C", "D", "E"];
+
+    const payments = settleUp(balances, order);
+    assertValidSettlement(balances, order, payments);
+    expect(payments).toEqual([
+      { from: "A", to: "B", amountMinor: 400 },
+      { from: "C", to: "E", amountMinor: 300 },
+      { from: "D", to: "E", amountMinor: 200 },
+    ]);
+  });
+
+  it("[AC-4] finds minimum payments via subset partitioning even with no exact opposite pairs", () => {
+    // Two disjoint 3-person zero-sum subsets: {A,B,C} and {D,E,F} -> optimal is 4 payments.
+    // Pairing largest debtor A (-1000) with largest creditor E (+700) takes 5 payments.
+    const balances = new Map([
+      ["A", -1000],
+      ["B", 600],
+      ["C", 400],
+      ["D", -900],
+      ["E", 700],
+      ["F", 200],
+    ]);
+    const order = ["A", "B", "C", "D", "E", "F"];
+
+    const payments = settleUp(balances, order);
+    assertValidSettlement(balances, order, payments);
+    expect(payments).toHaveLength(4);
+  });
+
+  it("rejects non-integer balances or balances that do not sum to zero", () => {
+    expect(() => settleUp(new Map([["a", 10.5]]), ["a"])).toThrow(RangeError);
+    expect(() =>
+      settleUp(
+        new Map([
+          ["a", 100],
+          ["b", -50],
+        ]),
+        ["a", "b"],
+      ),
+    ).toThrow(RangeError);
+  });
+});
