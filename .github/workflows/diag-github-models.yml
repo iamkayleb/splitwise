@@ -1,0 +1,31 @@
+# Temporary diagnostic: what does GitHub Models return to this repo's token?
+# Runs only on pushes to this throwaway branch; delete the branch afterwards.
+name: Diag GitHub Models
+on:
+  push:
+    branches: [claude/diag-github-models]
+permissions:
+  contents: read
+  models: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Probe chat completions
+        env:
+          GH_MODELS_TOKEN: ${{ github.token }}
+        run: |
+          set -u
+          for model in openai/gpt-4.1 openai/gpt-4o-mini; do
+            echo "=== $model"
+            curl -sS -o body.txt -D headers.txt -w 'http_status=%{http_code} content_type=%{content_type} url=%{url_effective}\n' \
+              -X POST https://models.github.ai/inference/chat/completions \
+              -H "Authorization: Bearer ${GH_MODELS_TOKEN}" \
+              -H 'Content-Type: application/json' -H 'Accept: application/json' \
+              -d "{\"model\":\"$model\",\"messages\":[{\"role\":\"user\",\"content\":\"Reply with the word ok.\"}],\"temperature\":0.1}" || echo "curl_exit=$?"
+            grep -iE '^(HTTP|content-type|x-ratelimit|retry-after|location|x-github-request-id)' headers.txt || true
+            echo "--- body (first 600 bytes)"; head -c 600 body.txt; echo
+          done
+          echo "=== catalog"
+          curl -sS -o cat.txt -w 'http_status=%{http_code} content_type=%{content_type}\n' https://models.github.ai/catalog/models -H "Authorization: Bearer ${GH_MODELS_TOKEN}"
+          python3 -c "import json;d=json.load(open('cat.txt'));print(len(d),'models;',[m.get('id') for m in d if 'gpt-4.1' in m.get('id','') or 'gpt-5' in m.get('id','')][:8])" 2>&1 | head -3
