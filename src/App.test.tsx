@@ -214,5 +214,32 @@ describe("App", () => {
     expect(saved[1]?.expenses).toMatchObject([
       { id: "e3", description: "Groceries", amountMinor: 500000 },
     ]);
+
+    // Editing a later row keeps its position and original metadata.
+    fireEvent.click(screen.getByRole("button", { name: "Edit Taxi" }));
+    fireEvent.change(screen.getByLabelText("Description"), { target: { value: "Cab" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+
+    const updatedItems = screen.getByTestId("expenses-list").querySelectorAll("li");
+    expect(updatedItems[0]?.textContent).toContain("Dinner");
+    expect(updatedItems[1]?.textContent).toContain("Cab");
+    expect(loadGroups()[0]?.expenses).toEqual([
+      {
+        id: "e1",
+        description: "Dinner",
+        amountMinor: 1200000,
+        paidBy: "p1",
+        splitBetween: ["p1", "p2"],
+        createdAt: "2026-12-20T00:00:00.000Z",
+      },
+      {
+        id: "e2",
+        description: "Cab",
+        amountMinor: 300000,
+        paidBy: "p1",
+        splitBetween: ["p1", "p2"],
+        createdAt: "2026-12-20T00:00:00.000Z",
+      },
+    ]);
   });
 });

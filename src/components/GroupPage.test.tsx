@@ -433,6 +433,30 @@ describe("GroupPage", () => {
         createdAt: "2026-12-20T00:00:00.000Z",
       });
     });
+
+    it("refuses saving an edit when the stored payer is no longer in the group", () => {
+      const onEditExpense = vi.fn();
+      const withMissingPayer: Group = {
+        ...group,
+        expenses: [
+          {
+            id: "e1",
+            description: "Dinner",
+            amountMinor: 900000,
+            paidBy: "missing-payer",
+            splitBetween: ["p1", "p2"],
+            createdAt: "2026-12-20T00:00:00.000Z",
+          },
+        ],
+      };
+      renderGroupPage(withMissingPayer, { onEditExpense });
+
+      fireEvent.click(screen.getByRole("button", { name: "Edit Dinner" }));
+      fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+
+      expect(onEditExpense).not.toHaveBeenCalled();
+      expect(screen.getByRole("alert").textContent).toBe("Choose who paid for this expense.");
+    });
   });
 
   describe("deleting an expense", () => {

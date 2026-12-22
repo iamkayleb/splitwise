@@ -40,6 +40,17 @@ test('[AC-1] a person edits "Dinner" from 9000 to 12000 and sees it updated with
 
   await page.getByRole("button", { name: "Edit Dinner" }).click();
   await expect(page.getByRole("heading", { level: 2, name: "Edit expense" })).toBeVisible();
+  await expect(page.getByLabel("Description")).toHaveValue("Dinner");
+  await expect(page.getByLabel("Amount")).toHaveValue("9000.00");
+  await expect(
+    page.getByRole("group", { name: "Paid by" }).getByRole("radio", { name: "Ada" }),
+  ).toBeChecked();
+  const forWhom = page.getByRole("group", { name: "For whom" });
+  for (const name of ["Ada", "Bayo", "Chi"]) {
+    await expect(forWhom.getByRole("checkbox", { name })).toBeChecked();
+  }
+  await expect(page.getByRole("button", { name: "Cancel" })).toBeVisible();
+
   await page.getByLabel("Amount").fill("12000");
   await page.getByRole("button", { name: "Save changes" }).click();
 
@@ -95,5 +106,6 @@ test('[AC-3] clearing description while editing is refused, and Cancel leaves "D
   await expect(page.getByRole("heading", { level: 2, name: "Add expense" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Add expense" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Cancel" })).toHaveCount(0);
+  await expect(page.getByRole("alert")).toHaveCount(0);
   await expect(page.getByLabel("Description")).toHaveValue("");
 });
