@@ -21,25 +21,25 @@ const group: Group = {
 
 describe("GroupPage", () => {
   it("shows Group not found with a link home when group is missing", () => {
-    render(<GroupPage group={undefined} onAddExpense={vi.fn()} />);
+    render(<GroupPage group={undefined} onAddExpense={vi.fn()} onDeleteExpense={vi.fn()} />);
     expect(screen.getByRole("heading", { level: 1, name: "Group not found" })).toBeTruthy();
     expect(screen.getByRole("link", { name: "All groups" }).getAttribute("href")).toBe("#/");
   });
 
   it("shows an empty state when the group has no expenses yet", () => {
-    render(<GroupPage group={group} onAddExpense={vi.fn()} />);
+    render(<GroupPage group={group} onAddExpense={vi.fn()} onDeleteExpense={vi.fn()} />);
     expect(screen.getByTestId("expenses-empty")).toBeTruthy();
   });
 
   it("says No expenses yet in the Balances section instead of listing zeros", () => {
-    render(<GroupPage group={group} onAddExpense={vi.fn()} />);
+    render(<GroupPage group={group} onAddExpense={vi.fn()} onDeleteExpense={vi.fn()} />);
     const balances = screen.getByRole("region", { name: "Balances" });
     expect(within(balances).getByText("No expenses yet")).toBeTruthy();
     expect(within(balances).queryByRole("listitem")).toBeNull();
   });
 
   it("shows Everyone is settled up in Settle up when all balances are zero", () => {
-    render(<GroupPage group={group} onAddExpense={vi.fn()} />);
+    render(<GroupPage group={group} onAddExpense={vi.fn()} onDeleteExpense={vi.fn()} />);
     const settle = screen.getByRole("region", { name: "Settle up" });
     expect(within(settle).getByText("Everyone is settled up")).toBeTruthy();
     expect(within(settle).queryByRole("listitem")).toBeNull();
@@ -58,7 +58,7 @@ describe("GroupPage", () => {
         },
       ],
     };
-    render(<GroupPage group={selfPaid} onAddExpense={vi.fn()} />);
+    render(<GroupPage group={selfPaid} onAddExpense={vi.fn()} onDeleteExpense={vi.fn()} />);
     const settleAfter = screen.getByRole("region", { name: "Settle up" });
     expect(within(settleAfter).getByText("Everyone is settled up")).toBeTruthy();
     expect(
@@ -88,7 +88,7 @@ describe("GroupPage", () => {
         },
       ],
     };
-    render(<GroupPage group={cancelling} onAddExpense={vi.fn()} />);
+    render(<GroupPage group={cancelling} onAddExpense={vi.fn()} onDeleteExpense={vi.fn()} />);
     const settleCancelling = screen.getByRole("region", { name: "Settle up" });
     expect(within(settleCancelling).getByText("Everyone is settled up")).toBeTruthy();
     expect(within(settleCancelling).queryByRole("listitem")).toBeNull();
@@ -118,7 +118,7 @@ describe("GroupPage", () => {
       ],
     };
 
-    render(<GroupPage group={withExpenses} onAddExpense={vi.fn()} />);
+    render(<GroupPage group={withExpenses} onAddExpense={vi.fn()} onDeleteExpense={vi.fn()} />);
     const balances = screen.getByRole("region", { name: "Balances" });
     expect(
       within(balances)
@@ -144,7 +144,7 @@ describe("GroupPage", () => {
 
   it("submits a valid expense and resets the form", () => {
     const onAddExpense = vi.fn<(groupId: string, expense: Expense) => void>();
-    render(<GroupPage group={group} onAddExpense={onAddExpense} />);
+    render(<GroupPage group={group} onAddExpense={onAddExpense} onDeleteExpense={vi.fn()} />);
 
     fireEvent.change(screen.getByLabelText("Description"), { target: { value: "Dinner" } });
     fireEvent.change(screen.getByLabelText("Amount"), { target: { value: "9000" } });
@@ -187,7 +187,7 @@ describe("GroupPage", () => {
       ],
     };
 
-    render(<GroupPage group={withExpenses} onAddExpense={vi.fn()} />);
+    render(<GroupPage group={withExpenses} onAddExpense={vi.fn()} onDeleteExpense={vi.fn()} />);
     const list = screen.getByTestId("expenses-list");
     expect(within(list).getByText("Dinner")).toBeTruthy();
     expect(within(list).getByText("₦9,000.00")).toBeTruthy();
@@ -215,7 +215,7 @@ describe("GroupPage", () => {
       ],
     };
 
-    render(<GroupPage group={withUnknown} onAddExpense={vi.fn()} />);
+    render(<GroupPage group={withUnknown} onAddExpense={vi.fn()} onDeleteExpense={vi.fn()} />);
     const list = screen.getByTestId("expenses-list");
     expect(within(list).getByText("Someone")).toBeTruthy();
     expect(within(list).getByText("for unknown people")).toBeTruthy();
@@ -223,7 +223,7 @@ describe("GroupPage", () => {
 
   it("refuses invalid drafts, says what to fix, and focuses the first invalid field", () => {
     const onAddExpense = vi.fn();
-    render(<GroupPage group={group} onAddExpense={onAddExpense} />);
+    render(<GroupPage group={group} onAddExpense={onAddExpense} onDeleteExpense={vi.fn()} />);
 
     // Uncheck everyone under For whom
     const forWhom = screen.getByRole("group", { name: "For whom" });
@@ -244,7 +244,7 @@ describe("GroupPage", () => {
 
   it("focuses the amount field when description is valid but amount is invalid", () => {
     const onAddExpense = vi.fn();
-    render(<GroupPage group={group} onAddExpense={onAddExpense} />);
+    render(<GroupPage group={group} onAddExpense={onAddExpense} onDeleteExpense={vi.fn()} />);
 
     fireEvent.change(screen.getByLabelText("Description"), { target: { value: "Dinner" } });
     fireEvent.change(screen.getByLabelText("Amount"), { target: { value: "0" } });
@@ -262,6 +262,7 @@ describe("GroupPage", () => {
         onAddExpense={() => {
           throw new Error("QuotaExceededError");
         }}
+        onDeleteExpense={vi.fn()}
       />,
     );
     fireEvent.change(screen.getByLabelText("Description"), { target: { value: "Dinner" } });
@@ -269,5 +270,92 @@ describe("GroupPage", () => {
     fireEvent.click(screen.getByRole("button", { name: "Add expense" }));
 
     expect(screen.getByRole("alert").textContent).toMatch(/not saved/);
+  });
+
+  describe("deleting an expense", () => {
+    const expense = (id: string, description: string): Expense => ({
+      id,
+      description,
+      amountMinor: 300000,
+      paidBy: "p1",
+      splitBetween: ["p1", "p2"],
+      createdAt: "2026-12-20T00:00:00.000Z",
+    });
+    const withTwo: Group = {
+      ...group,
+      expenses: [expense("e1", "Dinner"), expense("e2", "Taxi")],
+    };
+
+    it("names the expense in each row's Delete button", () => {
+      render(<GroupPage group={withTwo} onAddExpense={vi.fn()} onDeleteExpense={vi.fn()} />);
+      expect(screen.getByRole("button", { name: "Delete Dinner" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Delete Taxi" })).toBeTruthy();
+    });
+
+    it("asks first, in that row only, and moves focus to Cancel", () => {
+      const onDeleteExpense = vi.fn();
+      render(
+        <GroupPage group={withTwo} onAddExpense={vi.fn()} onDeleteExpense={onDeleteExpense} />,
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Delete Taxi" }));
+
+      expect(onDeleteExpense).not.toHaveBeenCalled();
+      const confirm = screen.getByRole("group", { name: "Delete this expense?" });
+      expect(within(confirm).getByRole("button", { name: "Delete" })).toBeTruthy();
+      expect(document.activeElement).toBe(within(confirm).getByRole("button", { name: "Cancel" }));
+      expect(screen.queryByRole("button", { name: "Delete Taxi" })).toBeNull();
+      expect(screen.getByRole("button", { name: "Delete Dinner" })).toBeTruthy();
+    });
+
+    it("asks in only one row at a time", () => {
+      render(<GroupPage group={withTwo} onAddExpense={vi.fn()} onDeleteExpense={vi.fn()} />);
+      fireEvent.click(screen.getByRole("button", { name: "Delete Taxi" }));
+      fireEvent.click(screen.getByRole("button", { name: "Delete Dinner" }));
+
+      expect(screen.getAllByText("Delete this expense?")).toHaveLength(1);
+      expect(screen.getByRole("button", { name: "Delete Taxi" })).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Delete Dinner" })).toBeNull();
+    });
+
+    it("Cancel deletes nothing and returns focus to the row's Delete button", () => {
+      const onDeleteExpense = vi.fn();
+      render(
+        <GroupPage group={withTwo} onAddExpense={vi.fn()} onDeleteExpense={onDeleteExpense} />,
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Delete Dinner" }));
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
+      expect(onDeleteExpense).not.toHaveBeenCalled();
+      expect(screen.queryByText("Delete this expense?")).toBeNull();
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: "Delete Dinner" }));
+    });
+
+    it("confirming deletes that expense from this group", () => {
+      const onDeleteExpense = vi.fn<(groupId: string, expenseId: string) => void>();
+      render(
+        <GroupPage group={withTwo} onAddExpense={vi.fn()} onDeleteExpense={onDeleteExpense} />,
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Delete Taxi" }));
+      fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+
+      expect(onDeleteExpense).toHaveBeenCalledWith("g1", "e2");
+      expect(screen.queryByText("Delete this expense?")).toBeNull();
+    });
+
+    it("tells the person when the browser refuses to store the deletion", () => {
+      render(
+        <GroupPage
+          group={withTwo}
+          onAddExpense={vi.fn()}
+          onDeleteExpense={() => {
+            throw new Error("QuotaExceededError");
+          }}
+        />,
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Delete Taxi" }));
+      fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+
+      expect(screen.getByRole("alert").textContent).toMatch(/not deleted/);
+    });
   });
 });

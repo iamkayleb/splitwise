@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 
 import { GroupPage } from "./components/GroupPage";
 import { NewGroup } from "./components/NewGroup";
+import { removeExpense } from "./lib/expenses";
 import { peopleCount, type Expense, type Group } from "./lib/groups";
 import { loadGroups, saveGroups } from "./lib/storage";
 
@@ -54,10 +55,25 @@ export function App() {
     setGroups(next);
   }
 
+  function deleteExpense(groupId: string, expenseId: string) {
+    const next = loadGroups().map((group) =>
+      group.id === groupId ? removeExpense(group, expenseId) : group,
+    );
+    saveGroups(next);
+    setGroups(next);
+  }
+
   if (route.screen === "new") return <NewGroup onCreate={addGroup} />;
   if (route.screen === "group") {
     const group = groups.find((g) => g.id === route.id);
-    return <GroupPage key={route.id} group={group} onAddExpense={addExpense} />;
+    return (
+      <GroupPage
+        key={route.id}
+        group={group}
+        onAddExpense={addExpense}
+        onDeleteExpense={deleteExpense}
+      />
+    );
   }
   return <Home groups={groups} />;
 }

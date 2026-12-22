@@ -1,4 +1,4 @@
-import type { Expense, Person } from "./groups";
+import type { Expense, Group, Person } from "./groups";
 import { parseMoney } from "./money";
 
 /** What a person filled in on the add-expense form, before it is checked. */
@@ -70,4 +70,15 @@ export function createExpense(
       createdAt: now(),
     },
   };
+}
+
+/**
+ * Returns a new group without the expense with this id, leaving the input as it was.
+ *
+ * An unknown id returns the group unchanged (the same object), so deleting an
+ * expense another tab already removed is harmless rather than an error.
+ */
+export function removeExpense(group: Group, expenseId: string): Group {
+  if (!group.expenses.some((expense) => expense.id === expenseId)) return group;
+  return { ...group, expenses: group.expenses.filter((expense) => expense.id !== expenseId) };
 }
