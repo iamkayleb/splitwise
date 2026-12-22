@@ -119,6 +119,7 @@ export function GroupPage({ group, onAddExpense, onEditExpense, onDeleteExpense 
 
   function startEdit(expense: Expense) {
     setConfirmingId(null);
+    setDeleteError(null);
     setEditingExpense(expense);
     setDescription(expense.description);
     setAmount(formatMoneyInput(expense.amountMinor));

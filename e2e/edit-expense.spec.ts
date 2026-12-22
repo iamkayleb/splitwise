@@ -65,6 +65,10 @@ test('[AC-1] a person edits "Dinner" from 9000 to 12000 and sees it updated with
     "Bayo owes ₦4,000.00",
     "Chi owes ₦4,000.00",
   ]);
+
+  await expect(page.getByRole("heading", { level: 2, name: "Add expense" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Add expense" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Cancel" })).toHaveCount(0);
 });
 
 test('[AC-2] after editing "Dinner" to 12000, reloading still shows "₦12,000.00" and one expense', async ({

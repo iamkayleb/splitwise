@@ -457,6 +457,43 @@ describe("GroupPage", () => {
       expect(onEditExpense).not.toHaveBeenCalled();
       expect(screen.getByRole("alert").textContent).toBe("Choose who paid for this expense.");
     });
+
+    it("resets amount, payer, and split when cancelling an edit, clears delete errors, and allows switching directly to another row", () => {
+      renderGroupPage(withTwo, {
+        onDeleteExpense: () => {
+          throw new Error("QuotaExceededError");
+        },
+      });
+
+      fireEvent.click(screen.getByRole("button", { name: "Delete Dinner" }));
+      fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+      expect(screen.getByRole("alert").textContent).toMatch(/not deleted/);
+
+      fireEvent.click(screen.getByRole("button", { name: "Edit Taxi" }));
+      expect(screen.queryAllByRole("alert")).toHaveLength(0);
+      expect((screen.getByLabelText("Amount") as HTMLInputElement).value).toBe("1500.50");
+
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      expect((screen.getByLabelText("Amount") as HTMLInputElement).value).toBe("");
+      expect(
+        (
+          within(screen.getByRole("group", { name: "Paid by" })).getByLabelText(
+            "Ada",
+          ) as HTMLInputElement
+        ).checked,
+      ).toBe(true);
+      const forWhom = screen.getByRole("group", { name: "For whom" });
+      for (const name of ["Ada", "Bayo", "Chi"]) {
+        expect((within(forWhom).getByLabelText(name) as HTMLInputElement).checked).toBe(true);
+      }
+
+      // Switching directly from one row's edit into another replaces the form fields.
+      fireEvent.click(screen.getByRole("button", { name: "Edit Dinner" }));
+      expect((screen.getByLabelText("Description") as HTMLInputElement).value).toBe("Dinner");
+      fireEvent.click(screen.getByRole("button", { name: "Edit Taxi" }));
+      expect((screen.getByLabelText("Description") as HTMLInputElement).value).toBe("Taxi");
+      expect((screen.getByLabelText("Amount") as HTMLInputElement).value).toBe("1500.50");
+    });
   });
 
   describe("deleting an expense", () => {
