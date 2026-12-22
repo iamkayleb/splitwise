@@ -401,6 +401,38 @@ describe("GroupPage", () => {
       expect(screen.getByRole("alert").textContent).toMatch(/not saved/);
       expect(screen.getByRole("heading", { level: 2, name: "Edit expense" })).toBeTruthy();
     });
+
+    it("clears prior errors and open delete confirmation when starting an edit, and saves updated payer and split", () => {
+      const onEditExpense = vi.fn<(groupId: string, expense: Expense) => void>();
+      renderGroupPage(withTwo, { onEditExpense });
+
+      // Trigger add-mode validation errors and open a delete confirmation on another row.
+      fireEvent.click(screen.getByRole("button", { name: "Add expense" }));
+      expect(screen.getAllByRole("alert").length).toBeGreaterThan(0);
+      fireEvent.click(screen.getByRole("button", { name: "Delete Taxi" }));
+      expect(screen.getByText("Delete this expense?")).toBeTruthy();
+
+      fireEvent.click(screen.getByRole("button", { name: "Edit Dinner" }));
+      expect(screen.queryAllByRole("alert")).toHaveLength(0);
+      expect(screen.queryByText("Delete this expense?")).toBeNull();
+
+      fireEvent.change(screen.getByLabelText("Description"), { target: { value: "Supper" } });
+      fireEvent.change(screen.getByLabelText("Amount"), { target: { value: "6000" } });
+      fireEvent.click(within(screen.getByRole("group", { name: "Paid by" })).getByLabelText("Chi"));
+      fireEvent.click(
+        within(screen.getByRole("group", { name: "For whom" })).getByLabelText("Bayo"),
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+
+      expect(onEditExpense).toHaveBeenCalledWith("g1", {
+        id: "e1",
+        description: "Supper",
+        amountMinor: 600000,
+        paidBy: "p3",
+        splitBetween: ["p1", "p3"],
+        createdAt: "2026-12-20T00:00:00.000Z",
+      });
+    });
   });
 
   describe("deleting an expense", () => {

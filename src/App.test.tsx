@@ -183,6 +183,16 @@ describe("App", () => {
         ],
         expenses: [expense("e1", "Dinner", 900000), expense("e2", "Taxi", 300000)],
       },
+      {
+        id: "g2",
+        name: "Flat",
+        currency: "GBP",
+        people: [
+          { id: "p3", name: "Chi" },
+          { id: "p4", name: "Dee" },
+        ],
+        expenses: [expense("e3", "Groceries", 500000)],
+      },
     ]);
     window.location.hash = "#/groups/g1";
     render(<App />);
@@ -196,9 +206,13 @@ describe("App", () => {
     expect(items[0]?.textContent).toContain("Dinner");
     expect(items[0]?.textContent).toContain("₦12,000.00");
     expect(items[1]?.textContent).toContain("Taxi");
-    expect(loadGroups()[0]?.expenses).toMatchObject([
+    const saved = loadGroups();
+    expect(saved[0]?.expenses).toMatchObject([
       { id: "e1", description: "Dinner", amountMinor: 1200000 },
       { id: "e2", description: "Taxi", amountMinor: 300000 },
+    ]);
+    expect(saved[1]?.expenses).toMatchObject([
+      { id: "e3", description: "Groceries", amountMinor: 500000 },
     ]);
   });
 });
