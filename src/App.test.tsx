@@ -162,4 +162,43 @@ describe("App", () => {
     expect(screen.getByText("Dinner")).toBeTruthy();
     expect(loadGroups()[0]?.expenses.map((e) => e.id)).toEqual(["e1"]);
   });
+
+  it("edits an expense in place, keeps its position in the list, and persists the change", () => {
+    const expense = (id: string, description: string, amountMinor: number) => ({
+      id,
+      description,
+      amountMinor,
+      paidBy: "p1",
+      splitBetween: ["p1", "p2"],
+      createdAt: "2026-12-20T00:00:00.000Z",
+    });
+    saveGroups([
+      {
+        id: "g1",
+        name: "Lagos trip",
+        currency: "NGN",
+        people: [
+          { id: "p1", name: "Ada" },
+          { id: "p2", name: "Bayo" },
+        ],
+        expenses: [expense("e1", "Dinner", 900000), expense("e2", "Taxi", 300000)],
+      },
+    ]);
+    window.location.hash = "#/groups/g1";
+    render(<App />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Edit Dinner" }));
+    fireEvent.change(screen.getByLabelText("Amount"), { target: { value: "12000" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+
+    const items = screen.getByTestId("expenses-list").querySelectorAll("li");
+    expect(items).toHaveLength(2);
+    expect(items[0]?.textContent).toContain("Dinner");
+    expect(items[0]?.textContent).toContain("₦12,000.00");
+    expect(items[1]?.textContent).toContain("Taxi");
+    expect(loadGroups()[0]?.expenses).toMatchObject([
+      { id: "e1", description: "Dinner", amountMinor: 1200000 },
+      { id: "e2", description: "Taxi", amountMinor: 300000 },
+    ]);
+  });
 });
