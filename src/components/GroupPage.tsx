@@ -6,6 +6,7 @@ import { peopleCount, type Expense, type Group } from "../lib/groups";
 import { newId } from "../lib/id";
 import { currencySymbol, formatMoney, formatMoneyInput } from "../lib/money";
 import { settleUp } from "../lib/settle";
+import { groupSummary } from "../lib/summary";
 
 const inputClass =
   "block min-h-11 w-full rounded-input border border-row bg-input px-control-x py-control-y " +
@@ -56,6 +57,11 @@ export function GroupPage({ group, onAddExpense, onEditExpense, onDeleteExpense 
   // The one expense row asking "Delete this expense?", if any.
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  // The summary text last copied, so "Summary copied" disappears once the
+  // group changes and the clipboard no longer holds the current summary.
+  const [copiedSummary, setCopiedSummary] = useState<string | null>(null);
+  // True when the clipboard could not be used and the summary is shown instead.
+  const [copyFailed, setCopyFailed] = useState(false);
   // Where focus goes once the next render has put that element on the page,
   // because the delete controls it moves between replace one another.
   const focusAfterRender = useRef<string | null>(null);
@@ -100,6 +106,22 @@ export function GroupPage({ group, onAddExpense, onEditExpense, onDeleteExpense 
     balances,
     group.people.map((person) => person.id),
   );
+
+  const summary = groupSummary(group);
+
+  async function copySummary() {
+    if (!group) return;
+    const text = groupSummary(group);
+    setCopiedSummary(null);
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error("Clipboard unavailable");
+      await navigator.clipboard.writeText(text);
+      setCopiedSummary(text);
+      setCopyFailed(false);
+    } catch {
+      setCopyFailed(true);
+    }
+  }
 
   function toggleSplitPerson(personId: string) {
     setSplitBetween((current) =>
@@ -313,6 +335,37 @@ export function GroupPage({ group, onAddExpense, onEditExpense, onDeleteExpense 
               );
             })}
           </ul>
+        )}
+        {group.expenses.length > 0 && (
+          <div className="flex flex-col gap-3">
+            <div className="flex flex-wrap items-center gap-3">
+              <button type="button" onClick={copySummary} className={secondaryLinkClass}>
+                Copy summary
+              </button>
+              <p role="status" className="text-ds-sm text-muted">
+                {copiedSummary === summary
+                  ? "Summary copied"
+                  : copyFailed
+                    ? "Could not copy. Select the summary below and copy it yourself."
+                    : ""}
+              </p>
+            </div>
+            {copyFailed && (
+              <div className="flex flex-col gap-2">
+                <label htmlFor="settle-summary" className="text-ds-sm font-semibold text-ink">
+                  Summary
+                </label>
+                <textarea
+                  id="settle-summary"
+                  readOnly
+                  value={summary}
+                  rows={summary.split("\n").length}
+                  onFocus={(event) => event.currentTarget.select()}
+                  className={inputClass}
+                />
+              </div>
+            )}
+          </div>
         )}
       </section>
 

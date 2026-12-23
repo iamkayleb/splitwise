@@ -1,11 +1,15 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Expense, Group } from "../lib/groups";
+import { groupSummary } from "../lib/summary";
 import { GroupPage } from "./GroupPage";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
 
 const group: Group = {
   id: "g1",
@@ -570,6 +574,118 @@ describe("GroupPage", () => {
       fireEvent.click(screen.getByRole("button", { name: "Delete" }));
 
       expect(screen.getByRole("alert").textContent).toMatch(/not deleted/);
+    });
+  });
+
+  describe("Copy summary", () => {
+    const withDinner: Group = {
+      ...group,
+      expenses: [
+        {
+          id: "e1",
+          description: "Dinner",
+          amountMinor: 900000,
+          paidBy: "p1",
+          splitBetween: ["p1", "p2", "p3"],
+          createdAt: "2026-12-20T00:00:00.000Z",
+        },
+      ],
+    };
+
+    function stubClipboard(clipboard: Partial<Clipboard> | undefined) {
+      vi.stubGlobal("navigator", { ...navigator, clipboard });
+    }
+
+    async function pressCopy() {
+      const settleUp = screen.getByRole("region", { name: "Settle up" });
+      await act(async () => {
+        fireEvent.click(within(settleUp).getByRole("button", { name: "Copy summary" }));
+      });
+    }
+
+    it("is not offered while the group has no expenses", () => {
+      renderGroupPage(group);
+      expect(screen.queryByRole("button", { name: "Copy summary" })).toBeNull();
+    });
+
+    it("writes the group summary to the clipboard and says Summary copied", async () => {
+      const writeText = vi.fn().mockResolvedValue(undefined);
+      stubClipboard({ writeText });
+      renderGroupPage(withDinner);
+
+      expect(screen.getByRole("status").textContent).toBe("");
+      await pressCopy();
+
+      expect(writeText).toHaveBeenCalledWith(groupSummary(withDinner));
+      expect(screen.getByRole("status").textContent).toBe("Summary copied");
+      expect(screen.queryByLabelText("Summary")).toBeNull();
+    });
+
+    it("drops Summary copied once the group changes", async () => {
+      stubClipboard({ writeText: vi.fn().mockResolvedValue(undefined) });
+      const { rerender } = renderGroupPage(withDinner);
+      await pressCopy();
+      expect(screen.getByRole("status").textContent).toBe("Summary copied");
+
+      const withTaxi: Group = {
+        ...withDinner,
+        expenses: [
+          ...withDinner.expenses,
+          {
+            id: "e2",
+            description: "Taxi",
+            amountMinor: 300000,
+            paidBy: "p2",
+            splitBetween: ["p1", "p2"],
+            createdAt: "2026-12-20T00:01:00.000Z",
+          },
+        ],
+      };
+      rerender(
+        <GroupPage
+          group={withTaxi}
+          onAddExpense={vi.fn()}
+          onEditExpense={vi.fn()}
+          onDeleteExpense={vi.fn()}
+        />,
+      );
+      expect(screen.getByRole("status").textContent).toBe("");
+    });
+
+    it("shows the summary in a read-only text box when the clipboard write fails", async () => {
+      stubClipboard({ writeText: vi.fn().mockRejectedValue(new Error("denied")) });
+      renderGroupPage(withDinner);
+      await pressCopy();
+
+      const box = screen.getByLabelText("Summary") as HTMLTextAreaElement;
+      expect(box.tagName).toBe("TEXTAREA");
+      expect(box.readOnly).toBe(true);
+      expect(box.value).toBe(groupSummary(withDinner));
+      expect(screen.getByRole("status").textContent).toMatch(/copy it yourself/);
+    });
+
+    it("shows the summary in a read-only text box when there is no clipboard", async () => {
+      stubClipboard(undefined);
+      renderGroupPage(withDinner);
+      await pressCopy();
+
+      const box = screen.getByLabelText("Summary") as HTMLTextAreaElement;
+      expect(box.readOnly).toBe(true);
+      expect(box.value).toBe(groupSummary(withDinner));
+    });
+
+    it("hides the fallback text box after a later copy succeeds", async () => {
+      const writeText = vi.fn().mockRejectedValueOnce(new Error("denied"));
+      writeText.mockResolvedValue(undefined);
+      stubClipboard({ writeText });
+      renderGroupPage(withDinner);
+
+      await pressCopy();
+      expect(screen.getByLabelText("Summary")).toBeTruthy();
+
+      await pressCopy();
+      expect(screen.queryByLabelText("Summary")).toBeNull();
+      expect(screen.getByRole("status").textContent).toBe("Summary copied");
     });
   });
 });
