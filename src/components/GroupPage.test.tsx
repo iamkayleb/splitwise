@@ -29,6 +29,7 @@ function renderGroupPage(
     onAddExpense?: (groupId: string, expense: Expense) => void;
     onEditExpense?: (groupId: string, expense: Expense) => void;
     onDeleteExpense?: (groupId: string, expenseId: string) => void;
+    onDeleteGroup?: (groupId: string) => void;
   } = {},
 ) {
   return render(
@@ -37,6 +38,7 @@ function renderGroupPage(
       onAddExpense={handlers.onAddExpense ?? vi.fn()}
       onEditExpense={handlers.onEditExpense ?? vi.fn()}
       onDeleteExpense={handlers.onDeleteExpense ?? vi.fn()}
+      onDeleteGroup={handlers.onDeleteGroup ?? vi.fn()}
     />,
   );
 }
@@ -647,6 +649,7 @@ describe("GroupPage", () => {
           onAddExpense={vi.fn()}
           onEditExpense={vi.fn()}
           onDeleteExpense={vi.fn()}
+          onDeleteGroup={vi.fn()}
         />,
       );
       expect(screen.getByRole("status").textContent).toBe("");
@@ -686,6 +689,100 @@ describe("GroupPage", () => {
       await pressCopy();
       expect(screen.queryByLabelText("Summary")).toBeNull();
       expect(screen.getByRole("status").textContent).toBe("Summary copied");
+    });
+  });
+
+  describe("Danger zone and deleting the group", () => {
+    const expense = (id: string, description: string): Expense => ({
+      id,
+      description,
+      amountMinor: 300000,
+      paidBy: "p1",
+      splitBetween: ["p1", "p2"],
+      createdAt: "2026-12-20T00:00:00.000Z",
+    });
+
+    it("renders a Danger zone section at the bottom with a Delete group button", () => {
+      renderGroupPage(group);
+      const danger = screen.getByRole("region", { name: "Danger zone" });
+      const expenses = screen.getByRole("region", { name: "Expenses" });
+      expect(
+        Boolean(expenses.compareDocumentPosition(danger) & Node.DOCUMENT_POSITION_FOLLOWING),
+      ).toBe(true);
+      expect(within(danger).getByRole("button", { name: "Delete group" })).toBeTruthy();
+    });
+
+    it("asks to confirm without mentioning expenses when there are none, and focuses Cancel", () => {
+      const onDeleteGroup = vi.fn();
+      renderGroupPage(group, { onDeleteGroup });
+
+      fireEvent.click(screen.getByRole("button", { name: "Delete group" }));
+
+      expect(onDeleteGroup).not.toHaveBeenCalled();
+      const confirm = screen.getByRole("group", {
+        name: "Delete Lagos trip? This can't be undone.",
+      });
+      expect(within(confirm).getByRole("button", { name: "Delete group" })).toBeTruthy();
+      expect(document.activeElement).toBe(within(confirm).getByRole("button", { name: "Cancel" }));
+    });
+
+    it('uses "1 expense" when there is one expense', () => {
+      renderGroupPage({ ...group, expenses: [expense("e1", "Dinner")] });
+      fireEvent.click(screen.getByRole("button", { name: "Delete group" }));
+      expect(
+        screen.getByRole("group", {
+          name: "Delete Lagos trip and its 1 expense? This can't be undone.",
+        }),
+      ).toBeTruthy();
+    });
+
+    it('uses "2 expenses" when there are two expenses', () => {
+      renderGroupPage({
+        ...group,
+        expenses: [expense("e1", "Dinner"), expense("e2", "Taxi")],
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Delete group" }));
+      expect(
+        screen.getByRole("group", {
+          name: "Delete Lagos trip and its 2 expenses? This can't be undone.",
+        }),
+      ).toBeTruthy();
+    });
+
+    it("Cancel deletes nothing and returns focus to Delete group", () => {
+      const onDeleteGroup = vi.fn();
+      renderGroupPage(group, { onDeleteGroup });
+
+      fireEvent.click(screen.getByRole("button", { name: "Delete group" }));
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
+      expect(onDeleteGroup).not.toHaveBeenCalled();
+      expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: "Delete group" }));
+    });
+
+    it("confirming calls onDeleteGroup with the group id", () => {
+      const onDeleteGroup = vi.fn<(groupId: string) => void>();
+      renderGroupPage(group, { onDeleteGroup });
+
+      fireEvent.click(screen.getByRole("button", { name: "Delete group" }));
+      fireEvent.click(screen.getByRole("button", { name: "Delete group" }));
+
+      expect(onDeleteGroup).toHaveBeenCalledTimes(1);
+      expect(onDeleteGroup).toHaveBeenCalledWith("g1");
+    });
+
+    it("tells the person when the browser refuses to store the deletion", () => {
+      renderGroupPage(group, {
+        onDeleteGroup: () => {
+          throw new Error("QuotaExceededError");
+        },
+      });
+
+      fireEvent.click(screen.getByRole("button", { name: "Delete group" }));
+      fireEvent.click(screen.getByRole("button", { name: "Delete group" }));
+
+      expect(screen.getByRole("alert").textContent).toMatch(/not deleted/);
     });
   });
 });

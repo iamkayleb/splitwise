@@ -242,4 +242,40 @@ describe("App", () => {
       },
     ]);
   });
+
+  it("deletes a group after confirming, saves through storage, and navigates home", () => {
+    saveGroups([
+      {
+        id: "g1",
+        name: "Lagos trip",
+        currency: "NGN",
+        people: [
+          { id: "p1", name: "Ada" },
+          { id: "p2", name: "Bayo" },
+        ],
+        expenses: [],
+      },
+      {
+        id: "g2",
+        name: "Office lunch",
+        currency: "USD",
+        people: [
+          { id: "p3", name: "Dee" },
+          { id: "p4", name: "Eke" },
+        ],
+        expenses: [],
+      },
+    ]);
+    window.location.hash = "#/groups/g1";
+    render(<App />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Delete group" }));
+    fireEvent.click(screen.getByRole("button", { name: "Delete group" }));
+    goTo("#/");
+
+    expect(window.location.hash).toBe("#/");
+    expect(screen.queryByText("Lagos trip")).toBeNull();
+    expect(screen.getByText("Office lunch")).toBeTruthy();
+    expect(loadGroups().map((g) => g.id)).toEqual(["g2"]);
+  });
 });

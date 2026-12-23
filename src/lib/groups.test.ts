@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { createGroup, peopleCount, type GroupDraft } from "./groups";
+import { createGroup, peopleCount, removeGroup, type Group, type GroupDraft } from "./groups";
 
 function counter() {
   let n = 0;
@@ -75,5 +75,35 @@ describe("peopleCount", () => {
   it("counts people in words", () => {
     expect(peopleCount(1)).toBe("1 person");
     expect(peopleCount(3)).toBe("3 people");
+  });
+});
+
+describe("removeGroup", () => {
+  const makeGroup = (id: string, name: string): Group => ({
+    id,
+    name,
+    currency: "NGN",
+    people: [
+      { id: `${id}-p1`, name: "Ada" },
+      { id: `${id}-p2`, name: "Bayo" },
+    ],
+    expenses: [],
+  });
+
+  it("[AC-4] removes the named group, keeps the others in order, leaves the input unchanged, and returns an equal list for an unknown id", () => {
+    const g1 = makeGroup("g1", "Lagos trip");
+    const g2 = makeGroup("g2", "Office lunch");
+    const g3 = makeGroup("g3", "Flat");
+    const input = [g1, g2, g3];
+    const snapshot = [...input];
+
+    const result = removeGroup(input, "g2");
+
+    expect(result).toEqual([g1, g3]);
+    expect(input).toEqual(snapshot);
+
+    const unknownResult = removeGroup(input, "missing");
+    expect(unknownResult).toEqual(input);
+    expect(unknownResult).not.toBe(input);
   });
 });

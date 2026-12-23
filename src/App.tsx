@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { GroupPage } from "./components/GroupPage";
 import { NewGroup } from "./components/NewGroup";
 import { removeExpense } from "./lib/expenses";
-import { peopleCount, type Expense, type Group } from "./lib/groups";
+import { peopleCount, removeGroup, type Expense, type Group } from "./lib/groups";
 import { loadGroups, saveGroups } from "./lib/storage";
 
 type Route = { screen: "home" } | { screen: "new" } | { screen: "group"; id: string };
@@ -78,6 +78,13 @@ export function App() {
     setGroups(next);
   }
 
+  function deleteGroup(groupId: string) {
+    const next = removeGroup(loadGroups(), groupId);
+    saveGroups(next);
+    setGroups(next);
+    window.location.hash = "#/";
+  }
+
   if (route.screen === "new") return <NewGroup onCreate={addGroup} />;
   if (route.screen === "group") {
     const group = groups.find((g) => g.id === route.id);
@@ -88,6 +95,7 @@ export function App() {
         onAddExpense={addExpense}
         onEditExpense={editExpense}
         onDeleteExpense={deleteExpense}
+        onDeleteGroup={deleteGroup}
       />
     );
   }

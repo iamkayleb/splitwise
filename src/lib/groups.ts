@@ -89,3 +89,14 @@ export function createGroup(draft: GroupDraft, newId: () => string): CreateGroup
 export function peopleCount(n: number): string {
   return n === 1 ? "1 person" : `${n} people`;
 }
+
+/**
+ * Returns a new list without the group with this id, leaving the input list
+ * unchanged.
+ *
+ * An unknown id returns a shallow copy equal to the input list, so deleting a
+ * group another tab already removed is harmless rather than an error.
+ */
+export function removeGroup(groups: Group[], groupId: string): Group[] {
+  return groups.filter((group) => group.id !== groupId);
+}
