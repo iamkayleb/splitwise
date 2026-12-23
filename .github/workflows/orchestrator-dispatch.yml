@@ -17,7 +17,17 @@
 # does not start other workflows, so intake would never see it.
 name: Orchestrator Dispatch
 
+# It runs when something changes, not mainly on a clock. GitHub's timer proved unreliable here: on
+# 23 December it started this workflow once in about ten hours where it should have started it
+# twenty times. Only two things create work for the dispatcher, so it reacts to exactly those:
+#   new work:   an issue is labelled `status: ready`;
+#   free room:  an agent PR merges, or an issue closes.
+# The timer stays as a backup, and a person can still start it by hand.
 on:
+  issues:
+    types: [labeled, closed]
+  pull_request:
+    types: [closed]
   schedule:
     - cron: "11,41 * * * *"
   workflow_dispatch:
@@ -33,6 +43,14 @@ concurrency:
 
 jobs:
   tick:
+    # Skip events that cannot change what it would do. A PR counts only once MERGED: its workflow
+    # file then comes from the merge commit on main, never from the PR's own branch.
+    if: >-
+      github.event_name == 'schedule' ||
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'issues' &&
+        (github.event.action == 'closed' || github.event.label.name == 'status: ready')) ||
+      (github.event_name == 'pull_request' && github.event.pull_request.merged == true)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
