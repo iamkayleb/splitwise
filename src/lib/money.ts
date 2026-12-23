@@ -50,6 +50,21 @@ export function formatMoney(minor: number, currency: Currency): string {
 }
 
 /**
+ * Formats a positive integer minor-unit amount as a plain decimal string for
+ * editing in an amount input (`900000` → `"9000.00"`), with no symbol or commas.
+ */
+export function formatMoneyInput(minor: number): string {
+  if (!Number.isSafeInteger(minor) || minor < 0) {
+    throw new RangeError(
+      `formatMoneyInput expects a non-negative integer amount in minor units, got ${minor}`,
+    );
+  }
+  const major = Math.floor(minor / 100);
+  const cents = minor % 100;
+  return `${major}.${String(cents).padStart(2, "0")}`;
+}
+
+/**
  * Plain digits (`1200`) or digits grouped by commas (`1,200`), then optionally a
  * point and one or two decimals. Nothing else: no sign, no symbol, no third
  * decimal, because a person never pays a tenth of a kobo.

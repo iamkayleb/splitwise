@@ -1,15 +1,20 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 
 import { computeBalances } from "../lib/balances";
-import { createExpense, type ExpenseDraftErrors } from "../lib/expenses";
+import { createExpense, updateExpense, type ExpenseDraftErrors } from "../lib/expenses";
 import { peopleCount, type Expense, type Group } from "../lib/groups";
 import { newId } from "../lib/id";
-import { currencySymbol, formatMoney } from "../lib/money";
+import { currencySymbol, formatMoney, formatMoneyInput } from "../lib/money";
 import { settleUp } from "../lib/settle";
 
 const inputClass =
   "block min-h-11 w-full rounded-input border border-row bg-input px-control-x py-control-y " +
   "text-base text-ink focus:border-accent focus:outline-none aria-[invalid=true]:border-neg";
+
+const primaryButtonClass =
+  "inline-flex min-h-11 items-center justify-center rounded-btn bg-accent px-4 " +
+  "text-ds-base font-semibold text-accent-contrast focus-visible:outline " +
+  "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent";
 
 const secondaryLinkClass =
   "inline-flex min-h-11 items-center justify-center rounded-btn border border-default " +
@@ -31,18 +36,21 @@ type Props = {
   group: Group | undefined;
   /** Stores the new expense in the group. Throws when the browser refuses to store it. */
   onAddExpense: (groupId: string, expense: Expense) => void;
+  /** Replaces the matching expense in the group. Throws when the browser refuses to store it. */
+  onEditExpense: (groupId: string, expense: Expense) => void;
   /** Removes the expense from the group. Throws when the browser refuses to store the change. */
   onDeleteExpense: (groupId: string, expenseId: string) => void;
 };
 
 /** The `#/groups/<id>` screen: see who is owed and who owes, add an expense, see the expenses. */
-export function GroupPage({ group, onAddExpense, onDeleteExpense }: Props) {
+export function GroupPage({ group, onAddExpense, onEditExpense, onDeleteExpense }: Props) {
   const [description, setDescription] = useState("");
   const [amount, setAmount] = useState("");
   const [paidBy, setPaidBy] = useState(() => group?.people[0]?.id ?? "");
   const [splitBetween, setSplitBetween] = useState<string[]>(
     () => group?.people.map((person) => person.id) ?? [],
   );
+  const [editingExpense, setEditingExpense] = useState<Expense | null>(null);
   const [errors, setErrors] = useState<ExpenseDraftErrors>({});
   const [saveError, setSaveError] = useState<string | null>(null);
   // The one expense row asking "Delete this expense?", if any.
@@ -99,16 +107,45 @@ export function GroupPage({ group, onAddExpense, onDeleteExpense }: Props) {
     );
   }
 
+  function resetForm(targetGroup: Group) {
+    setEditingExpense(null);
+    setDescription("");
+    setAmount("");
+    setPaidBy(targetGroup.people[0]?.id ?? "");
+    setSplitBetween(targetGroup.people.map((person) => person.id));
+    setErrors({});
+    setSaveError(null);
+  }
+
+  function startEdit(expense: Expense) {
+    setConfirmingId(null);
+    setDeleteError(null);
+    setEditingExpense(expense);
+    setDescription(expense.description);
+    setAmount(formatMoneyInput(expense.amountMinor));
+    setPaidBy(expense.paidBy);
+    setSplitBetween(expense.splitBetween);
+    setErrors({});
+    setSaveError(null);
+    focusAfterRender.current = "expense-description";
+  }
+
+  function cancelEdit() {
+    if (!group || !editingExpense) return;
+    const expenseId = editingExpense.id;
+    resetForm(group);
+    focusAfterRender.current = `edit-expense-${expenseId}`;
+  }
+
   function submit(event: FormEvent) {
     event.preventDefault();
     if (!group) return;
     setSaveError(null);
 
-    const result = createExpense(
-      { description, amount, paidBy, splitBetween },
-      group.people,
-      newId,
-    );
+    const draft = { description, amount, paidBy, splitBetween };
+    const result = editingExpense
+      ? updateExpense(draft, editingExpense, group.people)
+      : createExpense(draft, group.people, newId);
     if (!result.ok) {
       setErrors(result.errors);
       if (result.errors.description) {
@@ -121,15 +158,19 @@ export function GroupPage({ group, onAddExpense, onDeleteExpense }: Props) {
 
     setErrors({});
     try {
-      onAddExpense(group.id, result.expense);
-      setDescription("");
-      setAmount("");
-      setPaidBy(group.people[0]?.id ?? "");
-      setSplitBetween(group.people.map((person) => person.id));
+      if (editingExpense) {
+        onEditExpense(group.id, result.expense);
+      } else {
+        onAddExpense(group.id, result.expense);
+      }
+      resetForm(group);
     } catch {
       setSaveError(
-        "Your expense was not saved: this browser refused to store it. Allow this site to " +
-          "store data (it is turned off in some private windows), then save again.",
+        editingExpense
+          ? "Your changes were not saved: this browser refused to store them. Allow this site " +
+              "to store data (it is turned off in some private windows), then save again."
+          : "Your expense was not saved: this browser refused to store it. Allow this site to " +
+              "store data (it is turned off in some private windows), then save again.",
       );
     }
   }
@@ -151,6 +192,9 @@ export function GroupPage({ group, onAddExpense, onDeleteExpense }: Props) {
       onDeleteExpense(group.id, expenseId);
       setDeleteError(null);
       setConfirmingId(null);
+      if (editingExpense?.id === expenseId) {
+        resetForm(group);
+      }
       focusAfterRender.current = "expenses-heading";
     } catch {
       setDeleteError(
@@ -277,7 +321,7 @@ export function GroupPage({ group, onAddExpense, onDeleteExpense }: Props) {
         className="rounded-card border border-default bg-surface p-card"
       >
         <h2 id="add-expense-heading" className="mb-4 font-heading text-lg text-ink">
-          Add expense
+          {editingExpense ? "Edit expense" : "Add expense"}
         </h2>
 
         <form noValidate onSubmit={submit} className="flex flex-col gap-4">
@@ -390,16 +434,19 @@ export function GroupPage({ group, onAddExpense, onDeleteExpense }: Props) {
             </p>
           )}
 
-          <button
-            type="submit"
-            className={
-              "inline-flex min-h-11 w-full items-center justify-center rounded-btn bg-accent px-4 " +
-              "text-ds-base font-semibold text-accent-contrast focus-visible:outline " +
-              "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
-            }
-          >
-            Add expense
-          </button>
+          <div className="flex gap-2">
+            <button
+              type="submit"
+              className={`${primaryButtonClass} ${editingExpense ? "flex-1" : "w-full"}`}
+            >
+              {editingExpense ? "Save changes" : "Add expense"}
+            </button>
+            {editingExpense && (
+              <button type="button" onClick={cancelEdit} className={secondaryLinkClass}>
+                Cancel
+              </button>
+            )}
+          </div>
         </form>
       </section>
 
@@ -490,7 +537,16 @@ export function GroupPage({ group, onAddExpense, onDeleteExpense }: Props) {
                       </div>
                     </div>
                   ) : (
-                    <div className="flex justify-end">
+                    <div className="flex flex-wrap justify-end gap-2">
+                      <button
+                        type="button"
+                        id={`edit-expense-${expense.id}`}
+                        aria-label={`Edit ${expense.description}`}
+                        onClick={() => startEdit(expense)}
+                        className={secondaryLinkClass}
+                      >
+                        Edit
+                      </button>
                       <button
                         type="button"
                         id={`delete-expense-${expense.id}`}

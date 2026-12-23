@@ -162,4 +162,84 @@ describe("App", () => {
     expect(screen.getByText("Dinner")).toBeTruthy();
     expect(loadGroups()[0]?.expenses.map((e) => e.id)).toEqual(["e1"]);
   });
+
+  it("edits an expense in place, keeps its position in the list, and persists the change", () => {
+    const expense = (id: string, description: string, amountMinor: number) => ({
+      id,
+      description,
+      amountMinor,
+      paidBy: "p1",
+      splitBetween: ["p1", "p2"],
+      createdAt: "2026-12-20T00:00:00.000Z",
+    });
+    saveGroups([
+      {
+        id: "g1",
+        name: "Lagos trip",
+        currency: "NGN",
+        people: [
+          { id: "p1", name: "Ada" },
+          { id: "p2", name: "Bayo" },
+        ],
+        expenses: [expense("e1", "Dinner", 900000), expense("e2", "Taxi", 300000)],
+      },
+      {
+        id: "g2",
+        name: "Flat",
+        currency: "GBP",
+        people: [
+          { id: "p3", name: "Chi" },
+          { id: "p4", name: "Dee" },
+        ],
+        expenses: [expense("e3", "Groceries", 500000)],
+      },
+    ]);
+    window.location.hash = "#/groups/g1";
+    render(<App />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Edit Dinner" }));
+    fireEvent.change(screen.getByLabelText("Amount"), { target: { value: "12000" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+
+    const items = screen.getByTestId("expenses-list").querySelectorAll("li");
+    expect(items).toHaveLength(2);
+    expect(items[0]?.textContent).toContain("Dinner");
+    expect(items[0]?.textContent).toContain("₦12,000.00");
+    expect(items[1]?.textContent).toContain("Taxi");
+    const saved = loadGroups();
+    expect(saved[0]?.expenses).toMatchObject([
+      { id: "e1", description: "Dinner", amountMinor: 1200000 },
+      { id: "e2", description: "Taxi", amountMinor: 300000 },
+    ]);
+    expect(saved[1]?.expenses).toMatchObject([
+      { id: "e3", description: "Groceries", amountMinor: 500000 },
+    ]);
+
+    // Editing a later row keeps its position and original metadata.
+    fireEvent.click(screen.getByRole("button", { name: "Edit Taxi" }));
+    fireEvent.change(screen.getByLabelText("Description"), { target: { value: "Cab" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+
+    const updatedItems = screen.getByTestId("expenses-list").querySelectorAll("li");
+    expect(updatedItems[0]?.textContent).toContain("Dinner");
+    expect(updatedItems[1]?.textContent).toContain("Cab");
+    expect(loadGroups()[0]?.expenses).toEqual([
+      {
+        id: "e1",
+        description: "Dinner",
+        amountMinor: 1200000,
+        paidBy: "p1",
+        splitBetween: ["p1", "p2"],
+        createdAt: "2026-12-20T00:00:00.000Z",
+      },
+      {
+        id: "e2",
+        description: "Cab",
+        amountMinor: 300000,
+        paidBy: "p1",
+        splitBetween: ["p1", "p2"],
+        createdAt: "2026-12-20T00:00:00.000Z",
+      },
+    ]);
+  });
 });

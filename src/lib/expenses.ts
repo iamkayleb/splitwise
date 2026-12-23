@@ -20,18 +20,25 @@ export type ExpenseDraftErrors = {
 export type CreateExpenseResult =
   { ok: true; expense: Expense } | { ok: false; errors: ExpenseDraftErrors };
 
+type ValidatedDraft =
+  | {
+      ok: true;
+      fields: {
+        description: string;
+        amountMinor: number;
+        paidBy: string;
+        splitBetween: string[];
+      };
+    }
+  | { ok: false; errors: ExpenseDraftErrors };
+
 /**
- * Checks an expense draft against the group's people and builds a validated Expense.
+ * Checks an expense draft against the group's people and normalizes its fields.
  *
  * `splitBetween` is normalized to the group's person order so tie-breaking in
  * `splitEqually` stays predictable regardless of the order boxes were clicked.
  */
-export function createExpense(
-  draft: ExpenseDraft,
-  people: readonly Person[],
-  newId: () => string,
-  now: () => string = () => new Date().toISOString(),
-): CreateExpenseResult {
+function validateExpenseDraft(draft: ExpenseDraft, people: readonly Person[]): ValidatedDraft {
   const errors: ExpenseDraftErrors = {};
 
   const description = draft.description.trim();
@@ -61,13 +68,58 @@ export function createExpense(
 
   return {
     ok: true,
-    expense: {
-      id: newId(),
+    fields: {
       description,
       amountMinor: amountMinor!,
       paidBy: draft.paidBy,
       splitBetween,
+    },
+  };
+}
+
+/**
+ * Checks an expense draft against the group's people and builds a validated Expense.
+ *
+ * `splitBetween` is normalized to the group's person order so tie-breaking in
+ * `splitEqually` stays predictable regardless of the order boxes were clicked.
+ */
+export function createExpense(
+  draft: ExpenseDraft,
+  people: readonly Person[],
+  newId: () => string,
+  now: () => string = () => new Date().toISOString(),
+): CreateExpenseResult {
+  const validated = validateExpenseDraft(draft, people);
+  if (!validated.ok) return validated;
+
+  return {
+    ok: true,
+    expense: {
+      id: newId(),
+      ...validated.fields,
       createdAt: now(),
+    },
+  };
+}
+
+/**
+ * Checks an expense draft against the group's people and returns an updated Expense
+ * preserving `existing.id` and `existing.createdAt`.
+ */
+export function updateExpense(
+  draft: ExpenseDraft,
+  existing: Expense,
+  people: Person[],
+): CreateExpenseResult {
+  const validated = validateExpenseDraft(draft, people);
+  if (!validated.ok) return validated;
+
+  return {
+    ok: true,
+    expense: {
+      id: existing.id,
+      ...validated.fields,
+      createdAt: existing.createdAt,
     },
   };
 }

@@ -55,6 +55,21 @@ export function App() {
     setGroups(next);
   }
 
+  function editExpense(groupId: string, expense: Expense) {
+    const next = loadGroups().map((group) =>
+      group.id === groupId
+        ? {
+            ...group,
+            expenses: group.expenses.map((existing) =>
+              existing.id === expense.id ? expense : existing,
+            ),
+          }
+        : group,
+    );
+    saveGroups(next);
+    setGroups(next);
+  }
+
   function deleteExpense(groupId: string, expenseId: string) {
     const next = loadGroups().map((group) =>
       group.id === groupId ? removeExpense(group, expenseId) : group,
@@ -71,6 +86,7 @@ export function App() {
         key={route.id}
         group={group}
         onAddExpense={addExpense}
+        onEditExpense={editExpense}
         onDeleteExpense={deleteExpense}
       />
     );

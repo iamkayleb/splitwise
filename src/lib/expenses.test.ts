@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { createExpense, removeExpense, type ExpenseDraft } from "./expenses";
+import { createExpense, removeExpense, updateExpense, type ExpenseDraft } from "./expenses";
 import type { Expense, Group, Person } from "./groups";
 
 const people: Person[] = [
@@ -132,5 +132,84 @@ describe("removeExpense", () => {
   it("removes the last expense, leaving an empty list", () => {
     const only = { ...group(), expenses: [expense("e1", "Dinner")] };
     expect(removeExpense(only, "e1").expenses).toEqual([]);
+  });
+});
+
+describe("updateExpense", () => {
+  const existing: Expense = {
+    id: "e1",
+    description: "Dinner",
+    amountMinor: 900000,
+    paidBy: "p1",
+    splitBetween: ["p1", "p2", "p3"],
+    createdAt: "2026-12-20T00:00:00.000Z",
+  };
+
+  it("[AC-4] keeps existing id and createdAt and applies the new description, amount, payer and split", () => {
+    const snapshot = structuredClone(existing);
+    const result = updateExpense(
+      {
+        description: "  Supper  ",
+        amount: "12000.50",
+        paidBy: "p2",
+        splitBetween: ["p3", "p1"],
+      },
+      existing,
+      people,
+    );
+
+    expect(result).toEqual({
+      ok: true,
+      expense: {
+        id: "e1",
+        description: "Supper",
+        amountMinor: 1200050,
+        paidBy: "p2",
+        splitBetween: ["p1", "p3"],
+        createdAt: "2026-12-20T00:00:00.000Z",
+      },
+    });
+    expect(existing).toEqual(snapshot);
+  });
+
+  it("[AC-4] rejects a blank description just like createExpense", () => {
+    const invalid = draft({ description: "   " });
+    expect(updateExpense(invalid, existing, people)).toEqual(
+      createExpense(invalid, people, () => "e1"),
+    );
+  });
+
+  it.each(["", "0", "-3", "abc", "1.234"])(
+    "[AC-4] rejects invalid amount %j just like createExpense",
+    (amount) => {
+      const invalid = draft({ amount });
+      expect(updateExpense(invalid, existing, people)).toEqual(
+        createExpense(invalid, people, () => "e1"),
+      );
+    },
+  );
+
+  it("[AC-4] rejects an unknown payer and empty split just like createExpense", () => {
+    const badPayer = draft({ paidBy: "unknown" });
+    expect(updateExpense(badPayer, existing, people)).toEqual(
+      createExpense(badPayer, people, () => "e1"),
+    );
+
+    const emptySplit = draft({ splitBetween: [] });
+    expect(updateExpense(emptySplit, existing, people)).toEqual(
+      createExpense(emptySplit, people, () => "e1"),
+    );
+  });
+
+  it("[AC-4] reports all invalid fields at once just like createExpense", () => {
+    const allInvalid: ExpenseDraft = {
+      description: "",
+      amount: "0",
+      paidBy: "",
+      splitBetween: [],
+    };
+    expect(updateExpense(allInvalid, existing, people)).toEqual(
+      createExpense(allInvalid, people, () => "e1"),
+    );
   });
 });

@@ -19,27 +19,45 @@ const group: Group = {
   expenses: [],
 };
 
+function renderGroupPage(
+  targetGroup: Group | undefined,
+  handlers: {
+    onAddExpense?: (groupId: string, expense: Expense) => void;
+    onEditExpense?: (groupId: string, expense: Expense) => void;
+    onDeleteExpense?: (groupId: string, expenseId: string) => void;
+  } = {},
+) {
+  return render(
+    <GroupPage
+      group={targetGroup}
+      onAddExpense={handlers.onAddExpense ?? vi.fn()}
+      onEditExpense={handlers.onEditExpense ?? vi.fn()}
+      onDeleteExpense={handlers.onDeleteExpense ?? vi.fn()}
+    />,
+  );
+}
+
 describe("GroupPage", () => {
   it("shows Group not found with a link home when group is missing", () => {
-    render(<GroupPage group={undefined} onAddExpense={vi.fn()} onDeleteExpense={vi.fn()} />);
+    renderGroupPage(undefined);
     expect(screen.getByRole("heading", { level: 1, name: "Group not found" })).toBeTruthy();
     expect(screen.getByRole("link", { name: "All groups" }).getAttribute("href")).toBe("#/");
   });
 
   it("shows an empty state when the group has no expenses yet", () => {
-    render(<GroupPage group={group} onAddExpense={vi.fn()} onDeleteExpense={vi.fn()} />);
+    renderGroupPage(group);
     expect(screen.getByTestId("expenses-empty")).toBeTruthy();
   });
 
   it("says No expenses yet in the Balances section instead of listing zeros", () => {
-    render(<GroupPage group={group} onAddExpense={vi.fn()} onDeleteExpense={vi.fn()} />);
+    renderGroupPage(group);
     const balances = screen.getByRole("region", { name: "Balances" });
     expect(within(balances).getByText("No expenses yet")).toBeTruthy();
     expect(within(balances).queryByRole("listitem")).toBeNull();
   });
 
   it("shows Everyone is settled up in Settle up when all balances are zero", () => {
-    render(<GroupPage group={group} onAddExpense={vi.fn()} onDeleteExpense={vi.fn()} />);
+    renderGroupPage(group);
     const settle = screen.getByRole("region", { name: "Settle up" });
     expect(within(settle).getByText("Everyone is settled up")).toBeTruthy();
     expect(within(settle).queryByRole("listitem")).toBeNull();
@@ -58,7 +76,7 @@ describe("GroupPage", () => {
         },
       ],
     };
-    render(<GroupPage group={selfPaid} onAddExpense={vi.fn()} onDeleteExpense={vi.fn()} />);
+    renderGroupPage(selfPaid);
     const settleAfter = screen.getByRole("region", { name: "Settle up" });
     expect(within(settleAfter).getByText("Everyone is settled up")).toBeTruthy();
     expect(
@@ -88,7 +106,7 @@ describe("GroupPage", () => {
         },
       ],
     };
-    render(<GroupPage group={cancelling} onAddExpense={vi.fn()} onDeleteExpense={vi.fn()} />);
+    renderGroupPage(cancelling);
     const settleCancelling = screen.getByRole("region", { name: "Settle up" });
     expect(within(settleCancelling).getByText("Everyone is settled up")).toBeTruthy();
     expect(within(settleCancelling).queryByRole("listitem")).toBeNull();
@@ -118,7 +136,7 @@ describe("GroupPage", () => {
       ],
     };
 
-    render(<GroupPage group={withExpenses} onAddExpense={vi.fn()} onDeleteExpense={vi.fn()} />);
+    renderGroupPage(withExpenses);
     const balances = screen.getByRole("region", { name: "Balances" });
     expect(
       within(balances)
@@ -144,7 +162,7 @@ describe("GroupPage", () => {
 
   it("submits a valid expense and resets the form", () => {
     const onAddExpense = vi.fn<(groupId: string, expense: Expense) => void>();
-    render(<GroupPage group={group} onAddExpense={onAddExpense} onDeleteExpense={vi.fn()} />);
+    renderGroupPage(group, { onAddExpense });
 
     fireEvent.change(screen.getByLabelText("Description"), { target: { value: "Dinner" } });
     fireEvent.change(screen.getByLabelText("Amount"), { target: { value: "9000" } });
@@ -187,7 +205,7 @@ describe("GroupPage", () => {
       ],
     };
 
-    render(<GroupPage group={withExpenses} onAddExpense={vi.fn()} onDeleteExpense={vi.fn()} />);
+    renderGroupPage(withExpenses);
     const list = screen.getByTestId("expenses-list");
     expect(within(list).getByText("Dinner")).toBeTruthy();
     expect(within(list).getByText("₦9,000.00")).toBeTruthy();
@@ -215,7 +233,7 @@ describe("GroupPage", () => {
       ],
     };
 
-    render(<GroupPage group={withUnknown} onAddExpense={vi.fn()} onDeleteExpense={vi.fn()} />);
+    renderGroupPage(withUnknown);
     const list = screen.getByTestId("expenses-list");
     expect(within(list).getByText("Someone")).toBeTruthy();
     expect(within(list).getByText("for unknown people")).toBeTruthy();
@@ -223,7 +241,7 @@ describe("GroupPage", () => {
 
   it("refuses invalid drafts, says what to fix, and focuses the first invalid field", () => {
     const onAddExpense = vi.fn();
-    render(<GroupPage group={group} onAddExpense={onAddExpense} onDeleteExpense={vi.fn()} />);
+    renderGroupPage(group, { onAddExpense });
 
     // Uncheck everyone under For whom
     const forWhom = screen.getByRole("group", { name: "For whom" });
@@ -244,7 +262,7 @@ describe("GroupPage", () => {
 
   it("focuses the amount field when description is valid but amount is invalid", () => {
     const onAddExpense = vi.fn();
-    render(<GroupPage group={group} onAddExpense={onAddExpense} onDeleteExpense={vi.fn()} />);
+    renderGroupPage(group, { onAddExpense });
 
     fireEvent.change(screen.getByLabelText("Description"), { target: { value: "Dinner" } });
     fireEvent.change(screen.getByLabelText("Amount"), { target: { value: "0" } });
@@ -256,20 +274,226 @@ describe("GroupPage", () => {
   });
 
   it("tells the person when the browser refuses to store the expense", () => {
-    render(
-      <GroupPage
-        group={group}
-        onAddExpense={() => {
-          throw new Error("QuotaExceededError");
-        }}
-        onDeleteExpense={vi.fn()}
-      />,
-    );
+    renderGroupPage(group, {
+      onAddExpense: () => {
+        throw new Error("QuotaExceededError");
+      },
+    });
     fireEvent.change(screen.getByLabelText("Description"), { target: { value: "Dinner" } });
     fireEvent.change(screen.getByLabelText("Amount"), { target: { value: "9000" } });
     fireEvent.click(screen.getByRole("button", { name: "Add expense" }));
 
     expect(screen.getByRole("alert").textContent).toMatch(/not saved/);
+  });
+
+  describe("editing an expense", () => {
+    const withTwo: Group = {
+      ...group,
+      expenses: [
+        {
+          id: "e1",
+          description: "Dinner",
+          amountMinor: 900000,
+          paidBy: "p1",
+          splitBetween: ["p1", "p2", "p3"],
+          createdAt: "2026-12-20T00:00:00.000Z",
+        },
+        {
+          id: "e2",
+          description: "Taxi",
+          amountMinor: 150050,
+          paidBy: "p2",
+          splitBetween: ["p2", "p3"],
+          createdAt: "2026-12-20T00:01:00.000Z",
+        },
+      ],
+    };
+
+    it("names the expense in each row's Edit button", () => {
+      renderGroupPage(withTwo);
+      expect(screen.getByRole("button", { name: "Edit Dinner" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Edit Taxi" })).toBeTruthy();
+    });
+
+    it("fills the form, switches heading and submit button, shows Cancel, and saves changes", () => {
+      const onEditExpense = vi.fn<(groupId: string, expense: Expense) => void>();
+      const onAddExpense = vi.fn();
+      renderGroupPage(withTwo, { onAddExpense, onEditExpense });
+
+      fireEvent.click(screen.getByRole("button", { name: "Edit Taxi" }));
+
+      expect(screen.getByRole("heading", { level: 2, name: "Edit expense" })).toBeTruthy();
+      expect((screen.getByLabelText("Description") as HTMLInputElement).value).toBe("Taxi");
+      expect((screen.getByLabelText("Amount") as HTMLInputElement).value).toBe("1500.50");
+      expect(
+        (
+          within(screen.getByRole("group", { name: "Paid by" })).getByLabelText(
+            "Bayo",
+          ) as HTMLInputElement
+        ).checked,
+      ).toBe(true);
+      const forWhom = screen.getByRole("group", { name: "For whom" });
+      expect((within(forWhom).getByLabelText("Ada") as HTMLInputElement).checked).toBe(false);
+      expect((within(forWhom).getByLabelText("Bayo") as HTMLInputElement).checked).toBe(true);
+      expect((within(forWhom).getByLabelText("Chi") as HTMLInputElement).checked).toBe(true);
+      expect(document.activeElement).toBe(screen.getByLabelText("Description"));
+
+      fireEvent.change(screen.getByLabelText("Amount"), { target: { value: "2000" } });
+      fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+
+      expect(onAddExpense).not.toHaveBeenCalled();
+      expect(onEditExpense).toHaveBeenCalledTimes(1);
+      expect(onEditExpense).toHaveBeenCalledWith("g1", {
+        id: "e2",
+        description: "Taxi",
+        amountMinor: 200000,
+        paidBy: "p2",
+        splitBetween: ["p2", "p3"],
+        createdAt: "2026-12-20T00:01:00.000Z",
+      });
+      expect(screen.getByRole("heading", { level: 2, name: "Add expense" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Add expense" })).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
+      expect((screen.getByLabelText("Description") as HTMLInputElement).value).toBe("");
+    });
+
+    it("refuses invalid edits and lets Cancel restore Add expense mode", () => {
+      const onEditExpense = vi.fn();
+      renderGroupPage(withTwo, { onEditExpense });
+
+      fireEvent.click(screen.getByRole("button", { name: "Edit Dinner" }));
+      fireEvent.change(screen.getByLabelText("Description"), { target: { value: "" } });
+      fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+
+      expect(onEditExpense).not.toHaveBeenCalled();
+      expect(screen.getByRole("alert").textContent).toBe("Say what the expense was for.");
+      expect(screen.getByRole("heading", { level: 2, name: "Edit expense" })).toBeTruthy();
+
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      expect(screen.getByRole("heading", { level: 2, name: "Add expense" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Add expense" })).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
+      expect((screen.getByLabelText("Description") as HTMLInputElement).value).toBe("");
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: "Edit Dinner" }));
+    });
+
+    it("leaves edit mode if the edited expense is deleted", () => {
+      renderGroupPage(withTwo);
+      fireEvent.click(screen.getByRole("button", { name: "Edit Dinner" }));
+      expect(screen.getByRole("heading", { level: 2, name: "Edit expense" })).toBeTruthy();
+
+      fireEvent.click(screen.getByRole("button", { name: "Delete Dinner" }));
+      fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+
+      expect(screen.getByRole("heading", { level: 2, name: "Add expense" })).toBeTruthy();
+      expect((screen.getByLabelText("Description") as HTMLInputElement).value).toBe("");
+    });
+
+    it("tells the person when the browser refuses to store the edited expense", () => {
+      renderGroupPage(withTwo, {
+        onEditExpense: () => {
+          throw new Error("QuotaExceededError");
+        },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Edit Dinner" }));
+      fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+
+      expect(screen.getByRole("alert").textContent).toMatch(/not saved/);
+      expect(screen.getByRole("heading", { level: 2, name: "Edit expense" })).toBeTruthy();
+    });
+
+    it("clears prior errors and open delete confirmation when starting an edit, and saves updated payer and split", () => {
+      const onEditExpense = vi.fn<(groupId: string, expense: Expense) => void>();
+      renderGroupPage(withTwo, { onEditExpense });
+
+      // Trigger add-mode validation errors and open a delete confirmation on another row.
+      fireEvent.click(screen.getByRole("button", { name: "Add expense" }));
+      expect(screen.getAllByRole("alert").length).toBeGreaterThan(0);
+      fireEvent.click(screen.getByRole("button", { name: "Delete Taxi" }));
+      expect(screen.getByText("Delete this expense?")).toBeTruthy();
+
+      fireEvent.click(screen.getByRole("button", { name: "Edit Dinner" }));
+      expect(screen.queryAllByRole("alert")).toHaveLength(0);
+      expect(screen.queryByText("Delete this expense?")).toBeNull();
+
+      fireEvent.change(screen.getByLabelText("Description"), { target: { value: "Supper" } });
+      fireEvent.change(screen.getByLabelText("Amount"), { target: { value: "6000" } });
+      fireEvent.click(within(screen.getByRole("group", { name: "Paid by" })).getByLabelText("Chi"));
+      fireEvent.click(
+        within(screen.getByRole("group", { name: "For whom" })).getByLabelText("Bayo"),
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+
+      expect(onEditExpense).toHaveBeenCalledWith("g1", {
+        id: "e1",
+        description: "Supper",
+        amountMinor: 600000,
+        paidBy: "p3",
+        splitBetween: ["p1", "p3"],
+        createdAt: "2026-12-20T00:00:00.000Z",
+      });
+    });
+
+    it("refuses saving an edit when the stored payer is no longer in the group", () => {
+      const onEditExpense = vi.fn();
+      const withMissingPayer: Group = {
+        ...group,
+        expenses: [
+          {
+            id: "e1",
+            description: "Dinner",
+            amountMinor: 900000,
+            paidBy: "missing-payer",
+            splitBetween: ["p1", "p2"],
+            createdAt: "2026-12-20T00:00:00.000Z",
+          },
+        ],
+      };
+      renderGroupPage(withMissingPayer, { onEditExpense });
+
+      fireEvent.click(screen.getByRole("button", { name: "Edit Dinner" }));
+      fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+
+      expect(onEditExpense).not.toHaveBeenCalled();
+      expect(screen.getByRole("alert").textContent).toBe("Choose who paid for this expense.");
+    });
+
+    it("resets amount, payer, and split when cancelling an edit, clears delete errors, and allows switching directly to another row", () => {
+      renderGroupPage(withTwo, {
+        onDeleteExpense: () => {
+          throw new Error("QuotaExceededError");
+        },
+      });
+
+      fireEvent.click(screen.getByRole("button", { name: "Delete Dinner" }));
+      fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+      expect(screen.getByRole("alert").textContent).toMatch(/not deleted/);
+
+      fireEvent.click(screen.getByRole("button", { name: "Edit Taxi" }));
+      expect(screen.queryAllByRole("alert")).toHaveLength(0);
+      expect((screen.getByLabelText("Amount") as HTMLInputElement).value).toBe("1500.50");
+
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      expect((screen.getByLabelText("Amount") as HTMLInputElement).value).toBe("");
+      expect(
+        (
+          within(screen.getByRole("group", { name: "Paid by" })).getByLabelText(
+            "Ada",
+          ) as HTMLInputElement
+        ).checked,
+      ).toBe(true);
+      const forWhom = screen.getByRole("group", { name: "For whom" });
+      for (const name of ["Ada", "Bayo", "Chi"]) {
+        expect((within(forWhom).getByLabelText(name) as HTMLInputElement).checked).toBe(true);
+      }
+
+      // Switching directly from one row's edit into another replaces the form fields.
+      fireEvent.click(screen.getByRole("button", { name: "Edit Dinner" }));
+      expect((screen.getByLabelText("Description") as HTMLInputElement).value).toBe("Dinner");
+      fireEvent.click(screen.getByRole("button", { name: "Edit Taxi" }));
+      expect((screen.getByLabelText("Description") as HTMLInputElement).value).toBe("Taxi");
+      expect((screen.getByLabelText("Amount") as HTMLInputElement).value).toBe("1500.50");
+    });
   });
 
   describe("deleting an expense", () => {
@@ -287,16 +511,14 @@ describe("GroupPage", () => {
     };
 
     it("names the expense in each row's Delete button", () => {
-      render(<GroupPage group={withTwo} onAddExpense={vi.fn()} onDeleteExpense={vi.fn()} />);
+      renderGroupPage(withTwo);
       expect(screen.getByRole("button", { name: "Delete Dinner" })).toBeTruthy();
       expect(screen.getByRole("button", { name: "Delete Taxi" })).toBeTruthy();
     });
 
     it("asks first, in that row only, and moves focus to Cancel", () => {
       const onDeleteExpense = vi.fn();
-      render(
-        <GroupPage group={withTwo} onAddExpense={vi.fn()} onDeleteExpense={onDeleteExpense} />,
-      );
+      renderGroupPage(withTwo, { onDeleteExpense });
       fireEvent.click(screen.getByRole("button", { name: "Delete Taxi" }));
 
       expect(onDeleteExpense).not.toHaveBeenCalled();
@@ -308,7 +530,7 @@ describe("GroupPage", () => {
     });
 
     it("asks in only one row at a time", () => {
-      render(<GroupPage group={withTwo} onAddExpense={vi.fn()} onDeleteExpense={vi.fn()} />);
+      renderGroupPage(withTwo);
       fireEvent.click(screen.getByRole("button", { name: "Delete Taxi" }));
       fireEvent.click(screen.getByRole("button", { name: "Delete Dinner" }));
 
@@ -319,9 +541,7 @@ describe("GroupPage", () => {
 
     it("Cancel deletes nothing and returns focus to the row's Delete button", () => {
       const onDeleteExpense = vi.fn();
-      render(
-        <GroupPage group={withTwo} onAddExpense={vi.fn()} onDeleteExpense={onDeleteExpense} />,
-      );
+      renderGroupPage(withTwo, { onDeleteExpense });
       fireEvent.click(screen.getByRole("button", { name: "Delete Dinner" }));
       fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
 
@@ -332,9 +552,7 @@ describe("GroupPage", () => {
 
     it("confirming deletes that expense from this group", () => {
       const onDeleteExpense = vi.fn<(groupId: string, expenseId: string) => void>();
-      render(
-        <GroupPage group={withTwo} onAddExpense={vi.fn()} onDeleteExpense={onDeleteExpense} />,
-      );
+      renderGroupPage(withTwo, { onDeleteExpense });
       fireEvent.click(screen.getByRole("button", { name: "Delete Taxi" }));
       fireEvent.click(screen.getByRole("button", { name: "Delete" }));
 
@@ -343,15 +561,11 @@ describe("GroupPage", () => {
     });
 
     it("tells the person when the browser refuses to store the deletion", () => {
-      render(
-        <GroupPage
-          group={withTwo}
-          onAddExpense={vi.fn()}
-          onDeleteExpense={() => {
-            throw new Error("QuotaExceededError");
-          }}
-        />,
-      );
+      renderGroupPage(withTwo, {
+        onDeleteExpense: () => {
+          throw new Error("QuotaExceededError");
+        },
+      });
       fireEvent.click(screen.getByRole("button", { name: "Delete Taxi" }));
       fireEvent.click(screen.getByRole("button", { name: "Delete" }));
 

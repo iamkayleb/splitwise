@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { formatMoney, parseMoney } from "./money";
+import { formatMoney, formatMoneyInput, parseMoney } from "./money";
 
 describe("formatMoney", () => {
   it("[AC-4] formats minor units with the currency symbol, thousands and two decimals", () => {
@@ -18,6 +18,20 @@ describe("formatMoney", () => {
 
   it("refuses an amount that is not whole minor units", () => {
     expect(() => formatMoney(1.5, "USD")).toThrow(RangeError);
+  });
+});
+
+describe("formatMoneyInput", () => {
+  it("formats minor units without currency symbol or commas so parseMoney reads it back", () => {
+    expect(formatMoneyInput(900000)).toBe("9000.00");
+    expect(formatMoneyInput(1250)).toBe("12.50");
+    expect(formatMoneyInput(5)).toBe("0.05");
+    expect(parseMoney(formatMoneyInput(123456))).toBe(123456);
+  });
+
+  it("refuses negative or non-integer minor units", () => {
+    expect(() => formatMoneyInput(-1)).toThrow(RangeError);
+    expect(() => formatMoneyInput(1.5)).toThrow(RangeError);
   });
 });
 
