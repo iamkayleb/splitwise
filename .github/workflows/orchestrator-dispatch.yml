@@ -54,8 +54,9 @@ jobs:
           # Without them this checkout would watch the first owner's 17 repositories and treat
           # agents this repository has no seat for as available (iamkayleb/Orchestrator#1).
           if ! grep -q 'SUPPORTED_REPOS_ENV = "ORCH_SUPPORTED_REPOS"' src/backlog.py ||
-             ! grep -q 'SEATS_ENV = "ORCH_SEATS"' src/capacity.py; then
-            echo "::error::This Orchestrator checkout predates ORCH_SUPPORTED_REPOS/ORCH_SEATS; merge iamkayleb/Orchestrator#1"
+             ! grep -q 'SEATS_ENV = "ORCH_SEATS"' src/capacity.py ||
+             ! grep -q 'RESERVE_AGENTS_ENV = "ORCH_RESERVE_AGENTS"' src/router.py; then
+            echo "::error::This Orchestrator checkout lacks the second-instance settings; merge iamkayleb/Orchestrator#1 and #2"
             exit 1
           fi
 
