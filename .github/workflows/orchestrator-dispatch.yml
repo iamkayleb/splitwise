@@ -1,17 +1,33 @@
-# Orchestrator dispatch tick for this repository (Stage 1: SHADOW ONLY).
+# Orchestrator dispatch tick for this repository (Stage 2: LIVE).
 #
 # Every 30 minutes this runs iamkayleb/Orchestrator's own dispatcher against the issues here:
 #   backlog.py  finds open issues labelled `status: ready` with no agent yet;
 #   capacity.py says which agents this instance holds (ORCH_SEATS: Claude and Gemini only);
-#   tick.py     picks an agent for each issue and reads its labels live.
-# In shadow mode it APPLIES NO LABELS. The job summary shows what it would have done, and
-# tick-plan.json is kept as an artifact so its choices can be compared with ours.
+#   tick.py     picks an agent for each issue, re-reads its labels live, and adds `agent:<X>`.
+# The label is all it does: issue intake opens the PR and keepalive drives it, exactly as when
+# a person labels the issue. The job summary lists every label added, and tick-plan.json is kept.
 #
-# In-flight cap: at most ORCH_MAX_OPEN_AGENT_WORK (default 2) issues may carry an `agent:*` label at
-# once; the tick is given only the remaining room. Going live (Stage 2) is a separate change.
-name: Orchestrator Dispatch (shadow)
+# In-flight cap: at most ORCH_MAX_OPEN_AGENT_WORK (default 2) units of agent work at once; the tick
+# is given only the remaining room.
+#
+# KILL SWITCH: set the repository variable ORCH_DISPATCH_LIVE to `false` and the next run plans
+# without labelling (shadow). No code change, no revert.
+#
+# The label is added with the Workflows app token: a label added with the default GITHUB_TOKEN
+# does not start other workflows, so intake would never see it.
+name: Orchestrator Dispatch
 
+# It runs when something changes, not mainly on a clock. GitHub's timer proved unreliable here: on
+# 23 December it started this workflow once in about ten hours where it should have started it
+# twenty times. Only two things create work for the dispatcher, so it reacts to exactly those:
+#   new work:   an issue is labelled `status: ready`;
+#   free room:  an agent PR merges, or an issue closes.
+# The timer stays as a backup, and a person can still start it by hand.
 on:
+  issues:
+    types: [labeled, closed]
+  pull_request:
+    types: [closed]
   schedule:
     - cron: "11,41 * * * *"
   workflow_dispatch:
@@ -27,16 +43,40 @@ concurrency:
 
 jobs:
   tick:
+    # Skip events that cannot change what it would do. A PR counts only once MERGED: its workflow
+    # file then comes from the merge commit on main, never from the PR's own branch.
+    if: >-
+      github.event_name == 'schedule' ||
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'issues' &&
+        (github.event.action == 'closed' || github.event.label.name == 'status: ready')) ||
+      (github.event_name == 'pull_request' && github.event.pull_request.merged == true)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
       GH_TOKEN: ${{ github.token }}
       ORCH_SUPPORTED_REPOS: ${{ github.repository }}
       ORCH_SEATS: claude,gemini
+      # Claude is an ordinary seat here, not a reserve (owner decision 2026-12-23), and half of
+      # all picks explore, so work is split at random between the two agents: the comparison the
+      # learning loop needs. Measured over 400 router picks: with Claude reserved Gemini took
+      # 100%; with no reserve and the default 0.05, ~95%; at 0.5, 53% Claude and 47% Gemini.
+      ORCH_RESERVE_AGENTS: none
+      ORCH_EXPLORATION_RATE: "0.5"
+      ORCH_DISPATCH_LANE: ${{ vars.ORCH_DISPATCH_LIVE == 'false' && '0' || '1' }}
       ORCH_BILLING_PROBE: "0"
       ORCH_MODEL_REFUSAL_PROBE: "0"
       MAX_OPEN: ${{ vars.ORCH_MAX_OPEN_AGENT_WORK || '2' }}
     steps:
+      - name: Mint the Workflows app token
+        id: app_token
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3
+        with:
+          client-id: ${{ secrets.WORKFLOWS_APP_ID }}
+          private-key: ${{ secrets.WORKFLOWS_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+
       - name: Check out the Orchestrator
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -112,8 +152,31 @@ jobs:
       - name: Read agent capacity
         run: python3 src/capacity.py > /dev/null
 
-      - name: "Plan (shadow: no labels applied)"
-        run: python3 src/tick.py --summary
+      - name: Dispatch (labels ready issues unless ORCH_DISPATCH_LIVE is false)
+        env:
+          # The label must come from the app, or intake never sees it (see the header).
+          GH_TOKEN: ${{ steps.app_token.outputs.token }}
+        run: python3 src/tick.py --active --summary
+
+      - name: Fail on a label that did not apply
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib, sys
+          plan = json.loads(
+              (pathlib.Path(os.environ["ORCH_STATE_DIR"]) / "tick-plan.json").read_text()
+          )
+          # tick-plan.json keeps no copy of GitHub's answer, so say what usually causes it.
+          HINT = ("GitHub refused it; check that the Workflows app is installed on this "
+                  "repository with Issues: read and write")
+          failed = [
+              r for r in plan.get("chosen", [])
+              if r.get("applied") is False and not r.get("skip")
+          ]
+          for r in failed:
+              print(f"::error::Labelling {r.get('target')} agent:{r.get('agent')} failed: "
+                    f"{r.get('error') or HINT}")
+          sys.exit(1 if failed else 0)
+          PY
 
       - name: Write the job summary
         if: always()
@@ -123,7 +186,9 @@ jobs:
           python3 - <<'PY'
           import json, os, pathlib
           plan_path = pathlib.Path(os.environ["ORCH_STATE_DIR"]) / "tick-plan.json"
-          lines = ["## Orchestrator dispatch (shadow)", ""]
+          live = os.environ.get("ORCH_DISPATCH_LANE") == "1"
+          mode = "LIVE: labels are applied" if live else "shadow: ORCH_DISPATCH_LIVE is false"
+          lines = [f"## Orchestrator dispatch ({mode})", ""]
           lines.append(
               f"In flight: {os.environ.get('INFLIGHT', '?')} of {os.environ['MAX_OPEN']}; "
               f"room this tick: {os.environ.get('ORCH_MAX_REMOTE_PER_TICK', '?')}"
@@ -132,10 +197,17 @@ jobs:
               lines += ["", "No plan was written (see the failed step)."]
           else:
               plan = json.loads(plan_path.read_text())
-              lines += ["", "| Issue | Would label | Outcome |", "| --- | --- | --- |"]
+              lines += ["", "| Issue | Agent | Outcome |", "| --- | --- | --- |"]
               header_len = len(lines)
               for row in plan.get("chosen", []):
-                  outcome = row.get("skip") or row.get("error") or "would delegate"
+                  if row.get("skip") or row.get("error"):
+                      outcome = row.get("skip") or row.get("error")
+                  elif row.get("dry_run"):
+                      outcome = "would delegate"
+                  elif row.get("applied"):
+                      outcome = "labelled"
+                  else:
+                      outcome = f"FAILED: {row.get('error') or 'GitHub refused the label'}"
                   lines.append(f"| {row.get('target')} | agent:{row.get('agent')} | {outcome} |")
               for row in plan.get("no_capacity", []):
                   lines.append(f"| {row.get('target')} | none | {row.get('reason')} |")
