@@ -77,9 +77,28 @@ jobs:
         id: room
         run: |
           set -euo pipefail
-          inflight=$(gh api "repos/${GITHUB_REPOSITORY}/issues?state=open&per_page=100" \
-            --jq '[.[] | select(.pull_request | not)
-                       | select(any(.labels[]; .name | startswith("agent:")))] | length')
+          # One unit of work is an agent-labelled issue, or an agent-labelled PR, counted once
+          # when both exist. A PR names its issue in its branch (`gemini/issue-16`); a PR whose
+          # issue was closed or deleted still runs an agent, so it counts on its own.
+          inflight=$(gh api "repos/${GITHUB_REPOSITORY}/issues?state=open&per_page=100" --jq '
+            [ .[] | select(any(.labels[]; .name | startswith("agent:"))) ] as $open
+            | ([ $open[] | select(.pull_request | not) | "issue-\(.number)" ]) as $issues
+            | [ $open[] | select(.pull_request) | .number ] as $prs
+            | ($issues | length) + ($prs | length)' )
+          prs=$(gh api "repos/${GITHUB_REPOSITORY}/pulls?state=open&per_page=100" --jq '
+            [ .[] | select(any(.labels[]; .name | startswith("agent:")))
+                  | (.head.ref | capture("issue-(?<n>[0-9]+)$").n // empty) ] | join(" ")')
+          # Subtract the PRs whose issue is also open and labelled, so they count once.
+          for n in $prs; do
+            # Exact match on a successful read: an error body (a deleted issue answers 410)
+            # must never read as "open".
+            if out=$(gh api "repos/${GITHUB_REPOSITORY}/issues/${n}" --jq \
+                 'if .state == "open" and any(.labels[]; .name | startswith("agent:"))
+                  then "labelled-open" else "no" end' 2>/dev/null) &&
+               [ "$out" = "labelled-open" ]; then
+              inflight=$(( inflight - 1 ))
+            fi
+          done
           room=$(( MAX_OPEN - inflight ))
           if [ "$room" -lt 0 ]; then room=0; fi
           echo "In flight: $inflight of $MAX_OPEN; room for $room"
