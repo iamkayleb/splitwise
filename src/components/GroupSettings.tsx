@@ -1,6 +1,6 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 
-import { renameGroup, type Group } from "../lib/groups";
+import { renameGroup, renamePerson, type Group, type Person } from "../lib/groups";
 import { GroupNotFound } from "./GroupNotFound";
 
 const inputClass =
@@ -12,24 +12,89 @@ const primaryButtonClass =
   "text-ds-base font-semibold text-accent-contrast focus-visible:outline " +
   "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent";
 
+const smallPrimaryButtonClass =
+  "inline-flex min-h-11 items-center justify-center rounded-btn bg-accent px-4 " +
+  "text-ds-sm font-semibold text-accent-contrast focus-visible:outline " +
+  "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent";
+
 const secondaryLinkClass =
   "inline-flex min-h-11 items-center justify-center rounded-btn border border-default " +
   "px-4 text-ds-sm font-semibold text-ink focus-visible:outline focus-visible:outline-2 " +
   "focus-visible:outline-accent";
 
+const SAVE_REFUSED_ERROR =
+  "Your changes were not saved: this browser refused to store them. Allow this site " +
+  "to store data (it is turned off in some private windows), then save again.";
+
+export type SaveOptions = {
+  /** Stay on this screen after saving, rather than going back to the group. */
+  stayOnSettings?: boolean;
+};
+
 type Props = {
   group: Group | undefined;
   /** Stores the updated group. Throws when the browser refuses to store it. */
-  onSave: (group: Group) => void;
+  onSave: (group: Group, options?: SaveOptions) => void;
 };
 
-/** The `#/groups/<id>/settings` screen: update a group's name. */
+/** The `#/groups/<id>/settings` screen: update a group's name and its people's names. */
 export function GroupSettings({ group, onSave }: Props) {
   const [name, setName] = useState(() => group?.name ?? "");
   const [error, setError] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
+  // The person whose row is a text field, what is typed in it, and what went wrong.
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [personName, setPersonName] = useState("");
+  const [personError, setPersonError] = useState<string | null>(null);
+  const [personSaveError, setPersonSaveError] = useState<string | null>(null);
+  // Where focus goes once the next render has put that element on the page,
+  // because a person's row swaps between its name and a text field.
+  const focusAfterRender = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (focusAfterRender.current === null) return;
+    document.getElementById(focusAfterRender.current)?.focus();
+    focusAfterRender.current = null;
+  });
 
   if (!group) return <GroupNotFound />;
+
+  function startRename(person: Person) {
+    setRenamingId(person.id);
+    setPersonName(person.name);
+    setPersonError(null);
+    setPersonSaveError(null);
+    focusAfterRender.current = `person-name-${person.id}`;
+  }
+
+  function stopRename(personId: string) {
+    setRenamingId(null);
+    setPersonError(null);
+    setPersonSaveError(null);
+    focusAfterRender.current = `rename-person-${personId}`;
+  }
+
+  function submitPerson(event: FormEvent, personId: string) {
+    event.preventDefault();
+    if (!group) return;
+    setPersonSaveError(null);
+
+    const result = renamePerson(group, personId, personName);
+    if (!result.ok) {
+      setPersonError(result.error);
+      document.getElementById(`person-name-${personId}`)?.focus();
+      return;
+    }
+
+    setPersonError(null);
+    try {
+      onSave(result.group, { stayOnSettings: true });
+    } catch {
+      setPersonSaveError(SAVE_REFUSED_ERROR);
+      return;
+    }
+    stopRename(personId);
+  }
 
   function submit(event: FormEvent) {
     event.preventDefault();
@@ -47,10 +112,7 @@ export function GroupSettings({ group, onSave }: Props) {
     try {
       onSave(result.group);
     } catch {
-      setSaveError(
-        "Your changes were not saved: this browser refused to store them. Allow this site " +
-          "to store data (it is turned off in some private windows), then save again.",
-      );
+      setSaveError(SAVE_REFUSED_ERROR);
     }
   }
 
@@ -103,6 +165,92 @@ export function GroupSettings({ group, onSave }: Props) {
           Save
         </button>
       </form>
+
+      <section aria-labelledby="people-heading" className="flex flex-col gap-3">
+        <div>
+          <h2 id="people-heading" className="font-heading text-lg text-ink">
+            People
+          </h2>
+          <p className="mt-1 text-ds-sm text-muted">
+            Correct a misspelt name. Their expenses and balance stay with them.
+          </p>
+        </div>
+        <ul
+          data-testid="people-list"
+          className="divide-y divide-row rounded-card border border-default bg-surface"
+        >
+          {group.people.map((person) =>
+            renamingId === person.id ? (
+              <li key={person.id} className="px-card py-3">
+                <form
+                  noValidate
+                  aria-label={`Rename ${person.name}`}
+                  onSubmit={(e) => submitPerson(e, person.id)}
+                  className="flex flex-col gap-3"
+                >
+                  <div className="space-y-2">
+                    <label
+                      htmlFor={`person-name-${person.id}`}
+                      className="block text-ds-sm font-semibold text-ink"
+                    >
+                      New name for {person.name}
+                    </label>
+                    <input
+                      id={`person-name-${person.id}`}
+                      type="text"
+                      autoComplete="off"
+                      value={personName}
+                      onChange={(e) => setPersonName(e.target.value)}
+                      aria-invalid={personError ? true : undefined}
+                      aria-describedby={personError ? `person-name-${person.id}-error` : undefined}
+                      className={inputClass}
+                    />
+                    {personError && (
+                      <p
+                        id={`person-name-${person.id}-error`}
+                        role="alert"
+                        className="text-ds-sm text-neg"
+                      >
+                        {personError}
+                      </p>
+                    )}
+                    {personSaveError && (
+                      <p role="alert" className="text-ds-sm text-neg">
+                        {personSaveError}
+                      </p>
+                    )}
+                  </div>
+                  <div className="flex justify-end gap-2">
+                    <button type="submit" className={smallPrimaryButtonClass}>
+                      Save
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => stopRename(person.id)}
+                      className={secondaryLinkClass}
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </form>
+              </li>
+            ) : (
+              <li key={person.id} className="flex items-center justify-between gap-4 px-card py-3">
+                <p className="min-w-0 break-words text-ds-base text-ink">{person.name}</p>
+                <button
+                  type="button"
+                  id={`rename-person-${person.id}`}
+                  aria-label={`Rename ${person.name}`}
+                  onClick={() => startRename(person)}
+                  className={secondaryLinkClass}
+                >
+                  Rename
+                </button>
+              </li>
+            ),
+          )}
+        </ul>
+      </section>
     </main>
   );
 }

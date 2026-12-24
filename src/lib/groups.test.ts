@@ -5,6 +5,7 @@ import {
   peopleCount,
   removeGroup,
   renameGroup,
+  renamePerson,
   type Group,
   type GroupDraft,
 } from "./groups";
@@ -175,6 +176,93 @@ describe("renameGroup", () => {
 
     const errResult = renameGroup(group, "   ");
     expect(errResult.ok).toBe(false);
+    expect(group).toEqual(snapshot);
+  });
+});
+
+describe("renamePerson", () => {
+  const sampleGroup = (): Group => ({
+    id: "g1",
+    name: "Lagos trip",
+    currency: "NGN",
+    people: [
+      { id: "p1", name: "Ada" },
+      { id: "p2", name: "Bayo" },
+      { id: "p3", name: "Chi" },
+    ],
+    expenses: [
+      {
+        id: "e1",
+        description: "Dinner",
+        amountMinor: 900000,
+        paidBy: "p1",
+        splitBetween: ["p1", "p2", "p3"],
+        createdAt: "2026-12-20T00:00:00.000Z",
+      },
+    ],
+  });
+
+  it("[AC-4] trims the name, keeps the person's id and position, and leaves expenses unchanged", () => {
+    const group = sampleGroup();
+    const result = renamePerson(group, "p1", "  Adaeze  ");
+    expect(result).toEqual({
+      ok: true,
+      group: {
+        ...group,
+        people: [
+          { id: "p1", name: "Adaeze" },
+          { id: "p2", name: "Bayo" },
+          { id: "p3", name: "Chi" },
+        ],
+      },
+    });
+    expect(result.ok && result.group.expenses).toEqual(group.expenses);
+  });
+
+  it.each(["", "   ", "\t\n"])(
+    '[AC-4] refuses a blank or all-space name (%j) with "Give this person a name."',
+    (blank) => {
+      expect(renamePerson(sampleGroup(), "p1", blank)).toEqual({
+        ok: false,
+        error: "Give this person a name.",
+      });
+    },
+  );
+
+  it.each(["Ada", "ada", "  ADA  "])(
+    "[AC-4] refuses a name another person has, ignoring case and spaces (%j)",
+    (clashing) => {
+      expect(renamePerson(sampleGroup(), "p2", clashing)).toEqual({
+        ok: false,
+        error: '"Ada" is already in this group. Give each person a different name.',
+      });
+    },
+  );
+
+  it("[AC-4] allows a person to keep their own name or change only its case", () => {
+    const same = renamePerson(sampleGroup(), "p1", "Ada");
+    expect(same.ok && same.group.people[0]).toEqual({ id: "p1", name: "Ada" });
+
+    const recased = renamePerson(sampleGroup(), "p1", "ADA");
+    expect(recased.ok && recased.group.people[0]).toEqual({ id: "p1", name: "ADA" });
+  });
+
+  it("refuses an id that is not in the group", () => {
+    const result = renamePerson(sampleGroup(), "nobody", "Dayo");
+    expect(result.ok).toBe(false);
+  });
+
+  it("[AC-4] leaves the input group unchanged", () => {
+    const group = sampleGroup();
+    const snapshot = structuredClone(group);
+
+    expect(renamePerson(group, "p1", "Adaeze").ok).toBe(true);
+    expect(group).toEqual(snapshot);
+
+    expect(renamePerson(group, "p2", "ada").ok).toBe(false);
+    expect(group).toEqual(snapshot);
+
+    expect(renamePerson(group, "p3", "   ").ok).toBe(false);
     expect(group).toEqual(snapshot);
   });
 });

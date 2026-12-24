@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Group } from "../lib/groups";
@@ -74,5 +74,94 @@ describe("GroupSettings", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
     expect(screen.getByRole("alert").textContent).toMatch(/not saved/);
+  });
+
+  describe("People", () => {
+    it("lists each person with a Rename button", () => {
+      render(<GroupSettings group={group} onSave={vi.fn()} />);
+      const list = screen.getByTestId("people-list");
+      expect(list.textContent).toContain("Ada");
+      expect(list.textContent).toContain("Bayo");
+      expect(screen.getByRole("button", { name: "Rename Ada" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Rename Bayo" })).toBeTruthy();
+    });
+
+    it("turns the row into a focused text field, then saves the trimmed name and stays", () => {
+      const onSave = vi.fn();
+      render(<GroupSettings group={group} onSave={onSave} />);
+
+      fireEvent.click(screen.getByRole("button", { name: "Rename Ada" }));
+      const input = screen.getByLabelText("New name for Ada") as HTMLInputElement;
+      expect(input.value).toBe("Ada");
+      expect(document.activeElement).toBe(input);
+
+      fireEvent.change(input, { target: { value: "  Adaeze  " } });
+      const form = screen.getByRole("form", { name: "Rename Ada" });
+      fireEvent.click(within(form).getByRole("button", { name: "Save" }));
+
+      expect(onSave).toHaveBeenCalledTimes(1);
+      expect(onSave).toHaveBeenCalledWith(
+        {
+          ...group,
+          people: [
+            { id: "p1", name: "Adaeze" },
+            { id: "p2", name: "Bayo" },
+          ],
+        },
+        { stayOnSettings: true },
+      );
+      expect(screen.queryByLabelText("New name for Ada")).toBeNull();
+    });
+
+    it("refuses a duplicate name, keeps the field open, and does not save", () => {
+      const onSave = vi.fn();
+      render(<GroupSettings group={group} onSave={onSave} />);
+
+      fireEvent.click(screen.getByRole("button", { name: "Rename Bayo" }));
+      const input = screen.getByLabelText("New name for Bayo");
+      fireEvent.change(input, { target: { value: "ada" } });
+      fireEvent.submit(screen.getByRole("form", { name: "Rename Bayo" }));
+
+      expect(onSave).not.toHaveBeenCalled();
+      expect(screen.getByRole("alert").textContent).toBe(
+        '"Ada" is already in this group. Give each person a different name.',
+      );
+      expect(input.getAttribute("aria-invalid")).toBe("true");
+      expect(document.activeElement).toBe(input);
+    });
+
+    it("Cancel puts the name back and returns focus to its Rename button", () => {
+      const onSave = vi.fn();
+      render(<GroupSettings group={group} onSave={onSave} />);
+
+      fireEvent.click(screen.getByRole("button", { name: "Rename Ada" }));
+      fireEvent.change(screen.getByLabelText("New name for Ada"), { target: { value: "Zed" } });
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
+      expect(onSave).not.toHaveBeenCalled();
+      expect(screen.queryByLabelText("New name for Ada")).toBeNull();
+      expect(screen.getByTestId("people-list").textContent).toContain("Ada");
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: "Rename Ada" }));
+    });
+
+    it("keeps the field open when the browser refuses to store the name", () => {
+      render(
+        <GroupSettings
+          group={group}
+          onSave={() => {
+            throw new Error("QuotaExceededError");
+          }}
+        />,
+      );
+
+      fireEvent.click(screen.getByRole("button", { name: "Rename Ada" }));
+      fireEvent.change(screen.getByLabelText("New name for Ada"), {
+        target: { value: "Adaeze" },
+      });
+      fireEvent.submit(screen.getByRole("form", { name: "Rename Ada" }));
+
+      expect(screen.getByRole("alert").textContent).toMatch(/not saved/);
+      expect((screen.getByLabelText("New name for Ada") as HTMLInputElement).value).toBe("Adaeze");
+    });
   });
 });
