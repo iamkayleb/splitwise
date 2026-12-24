@@ -1,6 +1,15 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 
-import { addPerson, renameGroup, renamePerson, type Group, type Person } from "../lib/groups";
+import {
+  addPerson,
+  inAnExpenseError,
+  isInAnExpense,
+  removePerson,
+  renameGroup,
+  renamePerson,
+  type Group,
+  type Person,
+} from "../lib/groups";
 import { newId } from "../lib/id";
 import { GroupNotFound } from "./GroupNotFound";
 
@@ -23,6 +32,11 @@ const secondaryLinkClass =
   "px-4 text-ds-sm font-semibold text-ink focus-visible:outline focus-visible:outline-2 " +
   "focus-visible:outline-accent";
 
+const dangerButtonClass =
+  "inline-flex min-h-11 items-center justify-center rounded-btn border border-neg " +
+  "px-4 text-ds-sm font-semibold text-neg focus-visible:outline focus-visible:outline-2 " +
+  "focus-visible:outline-accent";
+
 const SAVE_REFUSED_ERROR =
   "Your changes were not saved: this browser refused to store them. Allow this site " +
   "to store data (it is turned off in some private windows), then save again.";
@@ -40,7 +54,7 @@ type Props = {
 
 /**
  * The `#/groups/<id>/settings` screen: update a group's name and its people's
- * names, and add someone who joined later.
+ * names, add someone who joined later, and remove someone in no expense.
  */
 export function GroupSettings({ group, onSave }: Props) {
   const [name, setName] = useState(() => group?.name ?? "");
@@ -55,6 +69,12 @@ export function GroupSettings({ group, onSave }: Props) {
   const [newPersonName, setNewPersonName] = useState("");
   const [newPersonError, setNewPersonError] = useState<string | null>(null);
   const [newPersonSaveError, setNewPersonSaveError] = useState<string | null>(null);
+  // The person whose row asks "Remove Chi from Lagos trip?", and the person whose
+  // removal was refused, with why.
+  const [confirmingRemoveId, setConfirmingRemoveId] = useState<string | null>(null);
+  const [removeError, setRemoveError] = useState<{ personId: string; message: string } | null>(
+    null,
+  );
   // Where focus goes once the next render has put that element on the page,
   // because a person's row swaps between its name and a text field.
   const focusAfterRender = useRef<string | null>(null);
@@ -102,6 +122,48 @@ export function GroupSettings({ group, onSave }: Props) {
       return;
     }
     stopRename(personId);
+  }
+
+  function askToRemove(personId: string) {
+    if (!group) return;
+    // Refuse at once, rather than asking to confirm something that cannot happen.
+    const result = removePerson(group, personId);
+    if (!result.ok) {
+      setConfirmingRemoveId(null);
+      setRemoveError({ personId, message: result.error });
+      return;
+    }
+    setRemoveError(null);
+    setConfirmingRemoveId(personId);
+    focusAfterRender.current = `cancel-remove-${personId}`;
+  }
+
+  function cancelRemove(personId: string) {
+    setConfirmingRemoveId(null);
+    focusAfterRender.current = `remove-person-${personId}`;
+  }
+
+  function confirmRemove(personId: string) {
+    if (!group) return;
+    const result = removePerson(group, personId);
+    if (!result.ok) {
+      setConfirmingRemoveId(null);
+      setRemoveError({ personId, message: result.error });
+      focusAfterRender.current = `remove-person-${personId}`;
+      return;
+    }
+
+    try {
+      onSave(result.group, { stayOnSettings: true });
+    } catch {
+      setRemoveError({ personId, message: SAVE_REFUSED_ERROR });
+      return;
+    }
+    setConfirmingRemoveId(null);
+    setRemoveError(null);
+    if (renamingId === personId) setRenamingId(null);
+    // Their row is gone, so put focus on the list's heading.
+    focusAfterRender.current = "people-heading";
   }
 
   function submitNewPerson(event: FormEvent) {
@@ -202,11 +264,16 @@ export function GroupSettings({ group, onSave }: Props) {
 
       <section aria-labelledby="people-heading" className="flex flex-col gap-3">
         <div>
-          <h2 id="people-heading" className="font-heading text-lg text-ink">
+          <h2
+            id="people-heading"
+            tabIndex={-1}
+            className="font-heading text-lg text-ink focus:outline-none"
+          >
             People
           </h2>
           <p className="mt-1 text-ds-sm text-muted">
-            Correct a misspelt name. Their expenses and balance stay with them.
+            Correct a misspelt name. Their expenses and balance stay with them. Someone in no
+            expense can be removed.
           </p>
         </div>
         <ul
@@ -269,17 +336,73 @@ export function GroupSettings({ group, onSave }: Props) {
                 </form>
               </li>
             ) : (
-              <li key={person.id} className="flex items-center justify-between gap-4 px-card py-3">
-                <p className="min-w-0 break-words text-ds-base text-ink">{person.name}</p>
-                <button
-                  type="button"
-                  id={`rename-person-${person.id}`}
-                  aria-label={`Rename ${person.name}`}
-                  onClick={() => startRename(person)}
-                  className={secondaryLinkClass}
-                >
-                  Rename
-                </button>
+              <li key={person.id} className="flex flex-col gap-2 px-card py-3">
+                <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+                  <p className="min-w-0 break-words text-ds-base text-ink">{person.name}</p>
+                  {confirmingRemoveId !== person.id && (
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        id={`rename-person-${person.id}`}
+                        aria-label={`Rename ${person.name}`}
+                        onClick={() => startRename(person)}
+                        className={secondaryLinkClass}
+                      >
+                        Rename
+                      </button>
+                      {!isInAnExpense(group, person.id) && (
+                        <button
+                          type="button"
+                          id={`remove-person-${person.id}`}
+                          aria-label={`Remove ${person.name}`}
+                          onClick={() => askToRemove(person.id)}
+                          className={dangerButtonClass}
+                        >
+                          Remove
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+                {isInAnExpense(group, person.id) && (
+                  <p className="text-ds-sm text-muted">{inAnExpenseError(person)}</p>
+                )}
+                {confirmingRemoveId === person.id && (
+                  <div
+                    role="group"
+                    aria-labelledby={`confirm-remove-${person.id}`}
+                    className="flex flex-wrap items-center justify-end gap-2"
+                  >
+                    <p
+                      id={`confirm-remove-${person.id}`}
+                      className="mr-auto text-ds-sm font-semibold text-ink"
+                    >
+                      Remove {person.name} from {group.name}?
+                    </p>
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        onClick={() => confirmRemove(person.id)}
+                        className={dangerButtonClass}
+                      >
+                        Remove
+                      </button>
+                      <button
+                        type="button"
+                        id={`cancel-remove-${person.id}`}
+                        onClick={() => cancelRemove(person.id)}
+                        className={secondaryLinkClass}
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                )}
+                {removeError?.personId === person.id && (
+                  <p role="alert" className="text-ds-sm text-neg">
+                    {removeError.message}
+                  </p>
+                )}
               </li>
             ),
           )}
