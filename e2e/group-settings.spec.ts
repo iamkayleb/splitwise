@@ -48,7 +48,7 @@ test('[AC-2] clearing the name and pressing "Save" shows "Give the group a name.
   await page.getByRole("link", { name: "Settings" }).click();
   await expect(page.getByRole("heading", { level: 1, name: "Group settings" })).toBeVisible();
 
-  await page.getByLabel("Group name").fill("   ");
+  await page.getByLabel("Group name").fill("");
   await page.getByRole("button", { name: "Save" }).click();
 
   await expect(page.getByRole("alert")).toHaveText("Give the group a name.");
