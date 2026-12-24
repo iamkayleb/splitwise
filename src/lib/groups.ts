@@ -42,7 +42,15 @@ export type RenameGroupResult = { ok: true; group: Group } | { ok: false; error:
 
 export type RenamePersonResult = { ok: true; group: Group } | { ok: false; error: string };
 
+export type AddPersonResult = { ok: true; group: Group } | { ok: false; error: string };
+
 const BLANK_NAME_ERROR = "Give the group a name.";
+
+const BLANK_PERSON_ERROR = "Give this person a name.";
+
+function duplicatePersonError(existing: Person): string {
+  return `"${existing.name}" is already in this group. Give each person a different name.`;
+}
 
 export const MIN_PEOPLE = 2;
 
@@ -117,7 +125,7 @@ export function renameGroup(group: Group, name: string): RenameGroupResult {
  */
 export function renamePerson(group: Group, personId: string, name: string): RenamePersonResult {
   const trimmed = name.trim();
-  if (!trimmed) return { ok: false, error: "Give this person a name." };
+  if (!trimmed) return { ok: false, error: BLANK_PERSON_ERROR };
 
   if (!group.people.some((person) => person.id === personId)) {
     return { ok: false, error: "This person is no longer in this group. Go back to the group." };
@@ -127,12 +135,7 @@ export function renamePerson(group: Group, personId: string, name: string): Rena
   const clash = group.people.find(
     (person) => person.id !== personId && person.name.toLowerCase() === key,
   );
-  if (clash) {
-    return {
-      ok: false,
-      error: `"${clash.name}" is already in this group. Give each person a different name.`,
-    };
-  }
+  if (clash) return { ok: false, error: duplicatePersonError(clash) };
 
   return {
     ok: true,
@@ -142,6 +145,30 @@ export function renamePerson(group: Group, personId: string, name: string): Rena
         person.id === personId ? { ...person, name: trimmed } : person,
       ),
     },
+  };
+}
+
+/**
+ * Returns a copy of `group` with a new person named the trimmed `name` added
+ * last, or an error message.
+ *
+ * The new person gets a fresh id and appears in no existing expense, so they
+ * owe nothing for what was spent before they joined. The name may not match
+ * anyone's already in the group, ignoring case, as in `renamePerson`.
+ *
+ * `newId` is passed in so this stays a pure function and tests can predict ids.
+ */
+export function addPerson(group: Group, name: string, newId: () => string): AddPersonResult {
+  const trimmed = name.trim();
+  if (!trimmed) return { ok: false, error: BLANK_PERSON_ERROR };
+
+  const key = trimmed.toLowerCase();
+  const clash = group.people.find((person) => person.name.toLowerCase() === key);
+  if (clash) return { ok: false, error: duplicatePersonError(clash) };
+
+  return {
+    ok: true,
+    group: { ...group, people: [...group.people, { id: newId(), name: trimmed }] },
   };
 }
 

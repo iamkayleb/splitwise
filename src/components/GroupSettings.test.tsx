@@ -164,4 +164,71 @@ describe("GroupSettings", () => {
       expect((screen.getByLabelText("New name for Ada") as HTMLInputElement).value).toBe("Adaeze");
     });
   });
+
+  describe("Add a person", () => {
+    it("adds the trimmed name last, stays on settings, then clears the field and keeps focus in it", () => {
+      const onSave = vi.fn<(updated: Group, options?: { stayOnSettings?: boolean }) => void>();
+      render(<GroupSettings group={group} onSave={onSave} />);
+
+      const input = screen.getByLabelText("Add a person") as HTMLInputElement;
+      fireEvent.change(input, { target: { value: "  Chi  " } });
+      fireEvent.click(screen.getByRole("button", { name: "Add person" }));
+
+      expect(onSave).toHaveBeenCalledTimes(1);
+      const [saved, options] = onSave.mock.calls[0]!;
+      expect(options).toEqual({ stayOnSettings: true });
+      expect(saved.people.map((person) => person.name)).toEqual(["Ada", "Bayo", "Chi"]);
+      expect(saved.people.slice(0, 2)).toEqual(group.people);
+      expect(["p1", "p2"]).not.toContain(saved.people[2]!.id);
+      expect(saved.expenses).toEqual(group.expenses);
+
+      expect(input.value).toBe("");
+      expect(document.activeElement).toBe(input);
+    });
+
+    it("refuses a duplicate name, keeps what was typed and focus in the field, and does not save", () => {
+      const onSave = vi.fn();
+      render(<GroupSettings group={group} onSave={onSave} />);
+
+      const input = screen.getByLabelText("Add a person") as HTMLInputElement;
+      fireEvent.change(input, { target: { value: "bayo" } });
+      fireEvent.submit(screen.getByRole("form", { name: "New person" }));
+
+      expect(onSave).not.toHaveBeenCalled();
+      expect(screen.getByRole("alert").textContent).toBe(
+        '"Bayo" is already in this group. Give each person a different name.',
+      );
+      expect(input.value).toBe("bayo");
+      expect(input.getAttribute("aria-invalid")).toBe("true");
+      expect(document.activeElement).toBe(input);
+    });
+
+    it("refuses a blank name and does not save", () => {
+      const onSave = vi.fn();
+      render(<GroupSettings group={group} onSave={onSave} />);
+
+      fireEvent.change(screen.getByLabelText("Add a person"), { target: { value: "   " } });
+      fireEvent.submit(screen.getByRole("form", { name: "New person" }));
+
+      expect(onSave).not.toHaveBeenCalled();
+      expect(screen.getByRole("alert").textContent).toBe("Give this person a name.");
+    });
+
+    it("keeps the typed name when the browser refuses to store it", () => {
+      render(
+        <GroupSettings
+          group={group}
+          onSave={() => {
+            throw new Error("QuotaExceededError");
+          }}
+        />,
+      );
+
+      fireEvent.change(screen.getByLabelText("Add a person"), { target: { value: "Chi" } });
+      fireEvent.submit(screen.getByRole("form", { name: "New person" }));
+
+      expect(screen.getByRole("alert").textContent).toMatch(/not saved/);
+      expect((screen.getByLabelText("Add a person") as HTMLInputElement).value).toBe("Chi");
+    });
+  });
 });

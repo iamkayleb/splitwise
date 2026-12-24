@@ -1,6 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
+  addPerson,
   createGroup,
   peopleCount,
   removeGroup,
@@ -263,6 +264,93 @@ describe("renamePerson", () => {
     expect(group).toEqual(snapshot);
 
     expect(renamePerson(group, "p3", "   ").ok).toBe(false);
+    expect(group).toEqual(snapshot);
+  });
+});
+
+describe("addPerson", () => {
+  const sampleGroup = (): Group => ({
+    id: "g1",
+    name: "Lagos trip",
+    currency: "NGN",
+    people: [
+      { id: "p1", name: "Ada" },
+      { id: "p2", name: "Bayo" },
+    ],
+    expenses: [
+      {
+        id: "e1",
+        description: "Dinner",
+        amountMinor: 900000,
+        paidBy: "p1",
+        splitBetween: ["p1", "p2"],
+        createdAt: "2026-12-20T00:00:00.000Z",
+      },
+    ],
+  });
+
+  it("[AC-4] trims the name and appends the person last with a fresh id, leaving expenses unchanged", () => {
+    const group = sampleGroup();
+    const result = addPerson(group, "  Chi  ", counter());
+    expect(result).toEqual({
+      ok: true,
+      group: {
+        ...group,
+        people: [
+          { id: "p1", name: "Ada" },
+          { id: "p2", name: "Bayo" },
+          { id: "id-1", name: "Chi" },
+        ],
+      },
+    });
+    expect(result.ok && result.group.expenses).toEqual(group.expenses);
+  });
+
+  it("[AC-4] gives each added person an id from newId that no one else in the group has", () => {
+    const newId = counter();
+    const first = addPerson(sampleGroup(), "Chi", newId);
+    if (!first.ok) throw new Error(first.error);
+    const second = addPerson(first.group, "Dayo", newId);
+    if (!second.ok) throw new Error(second.error);
+
+    const ids = second.group.people.map((person) => person.id);
+    expect(ids).toEqual(["p1", "p2", "id-1", "id-2"]);
+    expect(new Set(ids).size).toBe(ids.length);
+  });
+
+  it.each(["", "   ", "\t\n"])(
+    '[AC-4] refuses a blank or all-space name (%j) with "Give this person a name."',
+    (blank) => {
+      const newId = vi.fn(counter());
+      expect(addPerson(sampleGroup(), blank, newId)).toEqual({
+        ok: false,
+        error: "Give this person a name.",
+      });
+      expect(newId).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["Bayo", "bayo", "  BAYO  "])(
+    "[AC-4] refuses a name someone in the group has, ignoring case and spaces (%j)",
+    (clashing) => {
+      expect(addPerson(sampleGroup(), clashing, counter())).toEqual({
+        ok: false,
+        error: '"Bayo" is already in this group. Give each person a different name.',
+      });
+    },
+  );
+
+  it("[AC-4] leaves the input group unchanged", () => {
+    const group = sampleGroup();
+    const snapshot = structuredClone(group);
+
+    expect(addPerson(group, "Chi", counter()).ok).toBe(true);
+    expect(group).toEqual(snapshot);
+
+    expect(addPerson(group, "bayo", counter()).ok).toBe(false);
+    expect(group).toEqual(snapshot);
+
+    expect(addPerson(group, "   ", counter()).ok).toBe(false);
     expect(group).toEqual(snapshot);
   });
 });

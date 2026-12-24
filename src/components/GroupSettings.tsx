@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 
-import { renameGroup, renamePerson, type Group, type Person } from "../lib/groups";
+import { addPerson, renameGroup, renamePerson, type Group, type Person } from "../lib/groups";
+import { newId } from "../lib/id";
 import { GroupNotFound } from "./GroupNotFound";
 
 const inputClass =
@@ -37,7 +38,10 @@ type Props = {
   onSave: (group: Group, options?: SaveOptions) => void;
 };
 
-/** The `#/groups/<id>/settings` screen: update a group's name and its people's names. */
+/**
+ * The `#/groups/<id>/settings` screen: update a group's name and its people's
+ * names, and add someone who joined later.
+ */
 export function GroupSettings({ group, onSave }: Props) {
   const [name, setName] = useState(() => group?.name ?? "");
   const [error, setError] = useState<string | null>(null);
@@ -47,6 +51,10 @@ export function GroupSettings({ group, onSave }: Props) {
   const [personName, setPersonName] = useState("");
   const [personError, setPersonError] = useState<string | null>(null);
   const [personSaveError, setPersonSaveError] = useState<string | null>(null);
+  // The "Add a person" field, and what went wrong with it.
+  const [newPersonName, setNewPersonName] = useState("");
+  const [newPersonError, setNewPersonError] = useState<string | null>(null);
+  const [newPersonSaveError, setNewPersonSaveError] = useState<string | null>(null);
   // Where focus goes once the next render has put that element on the page,
   // because a person's row swaps between its name and a text field.
   const focusAfterRender = useRef<string | null>(null);
@@ -94,6 +102,32 @@ export function GroupSettings({ group, onSave }: Props) {
       return;
     }
     stopRename(personId);
+  }
+
+  function submitNewPerson(event: FormEvent) {
+    event.preventDefault();
+    if (!group) return;
+    setNewPersonSaveError(null);
+    // Keep focus in the field either way, so the next name can be typed at once.
+    const input = document.getElementById("new-person-name");
+
+    const result = addPerson(group, newPersonName, newId);
+    if (!result.ok) {
+      setNewPersonError(result.error);
+      input?.focus();
+      return;
+    }
+
+    setNewPersonError(null);
+    try {
+      onSave(result.group, { stayOnSettings: true });
+    } catch {
+      setNewPersonSaveError(SAVE_REFUSED_ERROR);
+      input?.focus();
+      return;
+    }
+    setNewPersonName("");
+    input?.focus();
   }
 
   function submit(event: FormEvent) {
@@ -250,6 +284,46 @@ export function GroupSettings({ group, onSave }: Props) {
             ),
           )}
         </ul>
+        <form
+          noValidate
+          aria-label="New person"
+          onSubmit={submitNewPerson}
+          className="flex flex-col gap-2"
+        >
+          <label htmlFor="new-person-name" className="block text-ds-sm font-semibold text-ink">
+            Add a person
+          </label>
+          <p id="new-person-help" className="text-ds-sm text-muted">
+            Someone who joins later owes nothing for expenses added before they joined.
+          </p>
+          <div className="flex gap-2">
+            <input
+              id="new-person-name"
+              type="text"
+              autoComplete="off"
+              value={newPersonName}
+              onChange={(e) => setNewPersonName(e.target.value)}
+              aria-invalid={newPersonError ? true : undefined}
+              aria-describedby={
+                newPersonError ? "new-person-help new-person-name-error" : "new-person-help"
+              }
+              className={`${inputClass} min-w-0 flex-1`}
+            />
+            <button type="submit" className={`${smallPrimaryButtonClass} shrink-0`}>
+              Add person
+            </button>
+          </div>
+          {newPersonError && (
+            <p id="new-person-name-error" role="alert" className="text-ds-sm text-neg">
+              {newPersonError}
+            </p>
+          )}
+          {newPersonSaveError && (
+            <p role="alert" className="text-ds-sm text-neg">
+              {newPersonSaveError}
+            </p>
+          )}
+        </form>
       </section>
     </main>
   );
