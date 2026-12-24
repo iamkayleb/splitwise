@@ -13,6 +13,14 @@
 # KILL SWITCH: set the repository variable ORCH_DISPATCH_LIVE to `false` and the next run plans
 # without labelling (shadow). No code change, no revert.
 #
+# RELEASE (Stage 3): before looking for ready issues, the run labels `status: ready` on every open
+# issue the Orchestrator's issue_readiness judges ready, which includes holding one whose text says
+# "Depends on #N" while #N is open. So writing the dependency in the issue IS the queue: merging the
+# last prerequisite closes it, that close starts this workflow, and the waiting issue is released
+# and handed out in the same run. That label uses GITHUB_TOKEN on purpose, so it does not start a
+# second run. Stop it with the repository variable ORCH_AUTO_RELEASE=false; it is also dry whenever
+# the dispatch is in shadow.
+#
 # PAUSE ONE AGENT: set the repository variable ORCH_SEATS to the agents that can work now, e.g.
 # `claude` while Gemini's weekly quota is spent (2026-12-24, resets ~2026-12-30). The next run
 # hands nothing to an agent that is not listed. Delete the variable to go back to claude,gemini.
@@ -38,7 +46,7 @@ on:
 
 permissions:
   contents: read
-  issues: read
+  issues: write  # the release step adds `status: ready` (see below)
   pull-requests: read
 
 concurrency:
@@ -149,6 +157,46 @@ jobs:
           echo "In flight: $inflight of $MAX_OPEN; room for $room"
           echo "inflight=$inflight" >> "$GITHUB_OUTPUT"
           echo "ORCH_MAX_REMOTE_PER_TICK=$room" >> "$GITHUB_ENV"
+
+      - name: Release issues whose dependencies have closed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_OFF: ${{ vars.ORCH_AUTO_RELEASE == 'false' && '1' || '0' }}
+        run: |
+          set -euo pipefail
+          # Without the dependency gate this step would release every actionable issue at once,
+          # prerequisites or not. Refuse to run on an Orchestrator that lacks it.
+          if ! grep -q '"waiting_on_dependency"' src/issue_readiness.py; then
+            echo "::warning::Orchestrator lacks the dependency gate (iamkayleb/Orchestrator#3); not releasing"
+            exit 0
+          fi
+          out="$RUNNER_TEMP/orchestrator/readiness.json"
+          if [ "$ORCH_DISPATCH_LANE" = "1" ] && [ "$RELEASE_OFF" = "0" ]; then
+            ORCH_ISSUE_AUTOREADY=1 python3 src/issue_readiness.py --apply --json > "$out"
+          else
+            python3 src/issue_readiness.py --json > "$out"
+          fi
+          python3 - "$out" <<'PY'
+          import json, os, sys
+          rep = json.load(open(sys.argv[1]))
+          applied = set((rep.get("apply") or {}).get("applied") or [])
+          errors = (rep.get("apply") or {}).get("errors") or []
+          lines = ["## Release", "", "| Issue | Verdict | Why |", "|---|---|---|"]
+          for row in rep.get("rows", []):
+              if row["verdict"] == "not_opener_work":
+                  continue
+              verdict = "released" if row["target"] in applied else row["verdict"]
+              lines.append(f"| {row['target']} | {verdict} | {row['reason']} |")
+          if len(lines) == 4:
+              lines.append("| none | | no unreleased issue |")
+          for err in errors:
+              print(f"::error::Release failed: {err}")
+              lines.append(f"\nFAILED: {err}")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as fh:
+              fh.write("\n".join(lines) + "\n\n")
+          print("\n".join(lines))
+          sys.exit(1 if errors else 0)
+          PY
 
       - name: Discover ready issues
         run: python3 src/backlog.py --live > "$RUNNER_TEMP/orchestrator/backlog.out"
