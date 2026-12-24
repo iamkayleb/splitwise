@@ -89,6 +89,14 @@ export function createGroup(draft: GroupDraft, newId: () => string): CreateGroup
   };
 }
 
+/**
+ * The groups without the one whose id is `groupId`, in the same order. The list
+ * passed in is not changed; an unknown id gives back an equal list.
+ */
+export function removeGroup(groups: Group[], groupId: string): Group[] {
+  return groups.filter((group) => group.id !== groupId);
+}
+
 /** Returns a copy of `group` with a trimmed non-blank `name`, or an error message. */
 export function renameGroup(group: Group, name: string): RenameGroupResult {
   const trimmed = name.trim();
