@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 
 import { GroupPage } from "./components/GroupPage";
-import { GroupSettings } from "./components/GroupSettings";
+import { GroupSettings, type SaveOptions } from "./components/GroupSettings";
 import { NewGroup } from "./components/NewGroup";
 import { removeExpense } from "./lib/expenses";
 import { peopleCount, removeGroup, type Expense, type Group } from "./lib/groups";
@@ -60,11 +60,13 @@ export function App() {
     window.location.hash = "#/";
   }
 
-  function updateGroup(updated: Group) {
+  function updateGroup(updated: Group, options: SaveOptions = {}) {
     const next = loadGroups().map((group) => (group.id === updated.id ? updated : group));
     saveGroups(next);
     setGroups(next);
-    window.location.hash = `#/groups/${encodeURIComponent(updated.id)}`;
+    if (!options.stayOnSettings) {
+      window.location.hash = `#/groups/${encodeURIComponent(updated.id)}`;
+    }
   }
 
   function addExpense(groupId: string, expense: Expense) {
