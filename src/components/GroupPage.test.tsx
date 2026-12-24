@@ -50,6 +50,13 @@ describe("GroupPage", () => {
     expect(screen.getByRole("link", { name: "All groups" }).getAttribute("href")).toBe("#/");
   });
 
+  it("links to the group's settings screen from the header", () => {
+    renderGroupPage(group);
+    expect(screen.getByRole("link", { name: "Settings" }).getAttribute("href")).toBe(
+      "#/groups/g1/settings",
+    );
+  });
+
   it("shows an empty state when the group has no expenses yet", () => {
     renderGroupPage(group);
     expect(screen.getByTestId("expenses-empty")).toBeTruthy();

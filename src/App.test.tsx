@@ -268,4 +268,60 @@ describe("App", () => {
       },
     ]);
   });
+
+  it("opens group settings at #/groups/<id>/settings, saves the new name, and returns to the group", () => {
+    saveGroups([
+      {
+        id: "g1",
+        name: "Lagos trip",
+        currency: "NGN",
+        people: [
+          { id: "p1", name: "Ada" },
+          { id: "p2", name: "Bayo" },
+        ],
+        expenses: [
+          {
+            id: "e1",
+            description: "Dinner",
+            amountMinor: 900000,
+            paidBy: "p1",
+            splitBetween: ["p1", "p2"],
+            createdAt: "2026-12-20T00:00:00.000Z",
+          },
+        ],
+      },
+      {
+        id: "g2",
+        name: "Flat",
+        currency: "GBP",
+        people: [
+          { id: "p3", name: "Chi" },
+          { id: "p4", name: "Dee" },
+        ],
+        expenses: [],
+      },
+    ]);
+    window.location.hash = "#/groups/g1/settings";
+    render(<App />);
+
+    expect(screen.getByRole("heading", { level: 1, name: "Group settings" })).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Group name"), {
+      target: { value: "Lagos trip 2027" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(window.location.hash).toBe("#/groups/g1");
+    goTo("#/groups/g1");
+
+    expect(screen.getByRole("heading", { level: 1, name: "Lagos trip 2027" })).toBeTruthy();
+    const saved = loadGroups();
+    expect(saved.map((g) => g.name)).toEqual(["Lagos trip 2027", "Flat"]);
+    expect(saved[0]?.people).toEqual([
+      { id: "p1", name: "Ada" },
+      { id: "p2", name: "Bayo" },
+    ]);
+    expect(saved[0]?.expenses).toHaveLength(1);
+
+    goTo("#/groups/missing-id/settings");
+    expect(screen.getByRole("heading", { level: 1, name: "Group not found" })).toBeTruthy();
+  });
 });

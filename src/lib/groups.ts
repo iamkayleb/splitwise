@@ -38,6 +38,10 @@ export type GroupDraftErrors = { name?: string; people?: string };
 export type CreateGroupResult =
   { ok: true; group: Group } | { ok: false; errors: GroupDraftErrors };
 
+export type RenameGroupResult = { ok: true; group: Group } | { ok: false; error: string };
+
+const BLANK_NAME_ERROR = "Give the group a name.";
+
 export const MIN_PEOPLE = 2;
 
 /**
@@ -54,7 +58,7 @@ export function createGroup(draft: GroupDraft, newId: () => string): CreateGroup
   const errors: GroupDraftErrors = {};
 
   const name = draft.name.trim();
-  if (!name) errors.name = "Give the group a name.";
+  if (!name) errors.name = BLANK_NAME_ERROR;
 
   const people = draft.people.map((p) => p.trim()).filter((p) => p.length > 0);
   const seen = new Map<string, string>();
@@ -91,6 +95,13 @@ export function createGroup(draft: GroupDraft, newId: () => string): CreateGroup
  */
 export function removeGroup(groups: Group[], groupId: string): Group[] {
   return groups.filter((group) => group.id !== groupId);
+}
+
+/** Returns a copy of `group` with a trimmed non-blank `name`, or an error message. */
+export function renameGroup(group: Group, name: string): RenameGroupResult {
+  const trimmed = name.trim();
+  if (!trimmed) return { ok: false, error: BLANK_NAME_ERROR };
+  return { ok: true, group: { ...group, name: trimmed } };
 }
 
 /** `"1 person"`, `"3 people"`. */
