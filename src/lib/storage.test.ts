@@ -2,7 +2,14 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Group } from "./groups";
-import { loadGroups, saveGroups, STORAGE_KEY } from "./storage";
+import {
+  LAST_GROUP_KEY,
+  loadGroups,
+  loadLastGroupId,
+  saveGroups,
+  saveLastGroupId,
+  STORAGE_KEY,
+} from "./storage";
 
 const lagos: Group = {
   id: "g1",
@@ -130,5 +137,51 @@ describe("storage", () => {
       throw new Error("QuotaExceededError");
     });
     expect(() => saveGroups([lagos])).toThrow("QuotaExceededError");
+  });
+});
+
+describe("last group", () => {
+  it("[AC-4] round-trips the last-opened group id", () => {
+    saveLastGroupId("g1");
+    expect(loadLastGroupId()).toBe("g1");
+    saveLastGroupId("g2");
+    expect(loadLastGroupId()).toBe("g2");
+  });
+
+  it('[AC-4] stores it under its own key, "fairshare:last-group", leaving groups alone', () => {
+    saveGroups([lagos]);
+    saveLastGroupId("g1");
+    expect(LAST_GROUP_KEY).toBe("fairshare:last-group");
+    expect(localStorage.getItem(LAST_GROUP_KEY)).toBe("g1");
+    expect(loadGroups()).toEqual([lagos]);
+  });
+
+  it("[AC-4] reads null when no group has been opened", () => {
+    expect(loadLastGroupId()).toBeNull();
+  });
+
+  it("[AC-4] reads null without throwing when the browser refuses to read storage", () => {
+    vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+      throw new Error("SecurityError");
+    });
+    expect(() => loadLastGroupId()).not.toThrow();
+    expect(loadLastGroupId()).toBeNull();
+  });
+
+  it("[AC-4] does not throw when the browser refuses to store", () => {
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new Error("QuotaExceededError");
+    });
+    expect(() => saveLastGroupId("g1")).not.toThrow();
+  });
+
+  it("[AC-4] does not throw when storage is missing altogether", () => {
+    const access = vi.spyOn(globalThis, "localStorage", "get").mockImplementation(() => {
+      throw new Error("SecurityError");
+    });
+    expect(() => saveLastGroupId("g1")).not.toThrow();
+    expect(loadLastGroupId()).toBeNull();
+    // Give storage back before afterEach clears it.
+    access.mockRestore();
   });
 });

@@ -117,3 +117,30 @@ export function saveGroups(groups: Group[]): void {
   const data: Stored = { version: STORAGE_VERSION, groups };
   target.setItem(STORAGE_KEY, JSON.stringify(data));
 }
+
+export const LAST_GROUP_KEY = "fairshare:last-group";
+
+/**
+ * The id of the group last opened on this device, or `null` when none has been
+ * opened or storage cannot be read. Kept under its own key so it never touches
+ * the versioned group data, and a missing or stale id costs nothing.
+ */
+export function loadLastGroupId(): string | null {
+  try {
+    return storage()?.getItem(LAST_GROUP_KEY) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Remembers the group last opened. A convenience, not data a person entered,
+ * so a browser that refuses to store it is ignored rather than reported.
+ */
+export function saveLastGroupId(id: string): void {
+  try {
+    storage()?.setItem(LAST_GROUP_KEY, id);
+  } catch {
+    // Storage disabled or full: the home screen simply offers no shortcut.
+  }
+}
