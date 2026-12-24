@@ -80,7 +80,9 @@ type EnforcedRoute = {
   localStorage?: Record<string, string>;
 };
 
-const enforcedRoutes: EnforcedRoute[] = spec.routes.enforced;
+// Cast, not annotate: TypeScript infers each JSON route's storage keys exactly,
+// so a key seeded for one route reads as `undefined` on the others.
+const enforcedRoutes = spec.routes.enforced as EnforcedRoute[];
 
 async function audit(
   page: Page,

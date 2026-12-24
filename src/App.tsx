@@ -6,7 +6,7 @@ import { NewGroup } from "./components/NewGroup";
 import { removeExpense } from "./lib/expenses";
 import { peopleCount, removeGroup, type Expense, type Group } from "./lib/groups";
 import { formatMoney } from "./lib/money";
-import { loadGroups, saveGroups } from "./lib/storage";
+import { loadGroups, loadLastGroupId, saveGroups, saveLastGroupId } from "./lib/storage";
 import { expenseCount, groupTotalMinor } from "./lib/totals";
 
 type Route =
@@ -52,6 +52,14 @@ export function App() {
     window.addEventListener("hashchange", onHashChange);
     return () => window.removeEventListener("hashchange", onHashChange);
   }, []);
+
+  // Remember the group being looked at, so home can offer a way straight back.
+  // Only a group that exists: a stale or mistyped link is not worth returning to.
+  const openGroupId =
+    route.screen === "group" && groups.some((g) => g.id === route.id) ? route.id : null;
+  useEffect(() => {
+    if (openGroupId !== null) saveLastGroupId(openGroupId);
+  }, [openGroupId]);
 
   function addGroup(group: Group) {
     // Read storage again rather than trusting state, so a group saved from
@@ -150,6 +158,10 @@ function NewGroupLink() {
 
 /** The home screen: the product's promise, then the groups saved on this device. */
 function Home({ groups }: { groups: Group[] }) {
+  // Read once on arrival: home is mounted afresh each time a person returns to it.
+  const [lastGroupId] = useState(loadLastGroupId);
+  const lastGroup = groups.find((group) => group.id === lastGroupId);
+
   return (
     <main className="mx-auto flex min-h-screen max-w-lg flex-col gap-8 px-6 py-12">
       <header className="space-y-3">
@@ -160,6 +172,25 @@ function Home({ groups }: { groups: Group[] }) {
           out who owes whom, in the fewest payments.
         </p>
       </header>
+
+      {lastGroup && (
+        <a
+          href={`#/groups/${encodeURIComponent(lastGroup.id)}`}
+          data-testid="continue-group"
+          className={
+            "flex min-h-11 items-center justify-between gap-4 rounded-card border border-accent-line " +
+            "bg-surface px-card py-3 focus-visible:outline focus-visible:outline-2 " +
+            "focus-visible:outline-offset-2 focus-visible:outline-accent"
+          }
+        >
+          <span className="min-w-0 break-words text-ds-base font-semibold text-ink">
+            Continue with {lastGroup.name}
+          </span>
+          <span aria-hidden="true" className="shrink-0 text-ds-sm text-accent">
+            Open
+          </span>
+        </a>
+      )}
 
       {groups.length === 0 ? (
         <section
