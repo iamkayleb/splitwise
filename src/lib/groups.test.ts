@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { createGroup, peopleCount, type GroupDraft } from "./groups";
+import { createGroup, peopleCount, removeGroup, type Group, type GroupDraft } from "./groups";
 
 function counter() {
   let n = 0;
@@ -75,5 +75,44 @@ describe("peopleCount", () => {
   it("counts people in words", () => {
     expect(peopleCount(1)).toBe("1 person");
     expect(peopleCount(3)).toBe("3 people");
+  });
+});
+
+describe("removeGroup", () => {
+  const group = (id: string, name: string): Group => ({
+    id,
+    name,
+    currency: "NGN",
+    people: [
+      { id: `${id}-p1`, name: "Ada" },
+      { id: `${id}-p2`, name: "Bayo" },
+    ],
+    expenses: [],
+  });
+
+  const lagos = group("g1", "Lagos trip");
+  const lunch = group("g2", "Office lunch");
+  const flat = group("g3", "Flat");
+
+  it("[AC-4] removes exactly the named group and keeps the others in order", () => {
+    expect(removeGroup([lagos, lunch, flat], "g2")).toEqual([lagos, flat]);
+    expect(removeGroup([lagos, lunch, flat], "g1")).toEqual([lunch, flat]);
+    expect(removeGroup([lagos], "g1")).toEqual([]);
+  });
+
+  it("[AC-4] does not change the list passed in", () => {
+    const groups = [lagos, lunch, flat];
+    const before = structuredClone(groups);
+    const result = removeGroup(groups, "g2");
+    expect(result).not.toBe(groups);
+    expect(groups).toEqual(before);
+    expect(groups).toHaveLength(3);
+  });
+
+  it("[AC-4] returns an equal list for an unknown id", () => {
+    const groups = [lagos, lunch];
+    const result = removeGroup(groups, "missing");
+    expect(result).toEqual(groups);
+    expect(result).not.toBe(groups);
   });
 });
