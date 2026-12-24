@@ -2,6 +2,7 @@ import { computeBalances } from "./balances";
 import type { Group } from "./groups";
 import { formatMoney } from "./money";
 import { settleUp } from "./settle";
+import { groupTotalMinor } from "./totals";
 
 /**
  * A short plain-text summary of a group, ready to paste into a chat app:
@@ -22,7 +23,7 @@ import { settleUp } from "./settle";
  */
 export function groupSummary(group: Group): string {
   const names = new Map(group.people.map((person) => [person.id, person.name]));
-  const total = group.expenses.reduce((sum, expense) => sum + expense.amountMinor, 0);
+  const total = groupTotalMinor(group);
   const payments = settleUp(
     computeBalances(group),
     group.people.map((person) => person.id),
