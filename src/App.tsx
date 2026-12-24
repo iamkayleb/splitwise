@@ -100,6 +100,16 @@ export function App() {
     setGroups(next);
   }
 
+  function deleteGroup(groupId: string) {
+    const next = removeGroup(loadGroups(), groupId);
+    saveGroups(next);
+    setGroups(next);
+    // Switch screens in the same render as the removal, so the page never
+    // flashes "Group not found" while waiting for the hashchange event.
+    setRoute({ screen: "home" });
+    window.location.hash = "#/";
+  }
+
   if (route.screen === "new") return <NewGroup onCreate={addGroup} />;
   if (route.screen === "settings") {
     const group = groups.find((g) => g.id === route.id);
@@ -114,6 +124,7 @@ export function App() {
         onAddExpense={addExpense}
         onEditExpense={editExpense}
         onDeleteExpense={deleteExpense}
+        onDeleteGroup={deleteGroup}
       />
     );
   }

@@ -13,6 +13,10 @@
 # KILL SWITCH: set the repository variable ORCH_DISPATCH_LIVE to `false` and the next run plans
 # without labelling (shadow). No code change, no revert.
 #
+# PAUSE ONE AGENT: set the repository variable ORCH_SEATS to the agents that can work now, e.g.
+# `claude` while Gemini's weekly quota is spent (2026-12-24, resets ~2026-12-30). The next run
+# hands nothing to an agent that is not listed. Delete the variable to go back to claude,gemini.
+#
 # The label is added with the Workflows app token: a label added with the default GITHUB_TOKEN
 # does not start other workflows, so intake would never see it.
 name: Orchestrator Dispatch
@@ -56,7 +60,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       ORCH_SUPPORTED_REPOS: ${{ github.repository }}
-      ORCH_SEATS: claude,gemini
+      ORCH_SEATS: ${{ vars.ORCH_SEATS || 'claude,gemini' }}
       # Claude is an ordinary seat here, not a reserve (owner decision 2026-12-23), and half of
       # all picks explore, so work is split at random between the two agents: the comparison the
       # learning loop needs. Measured over 400 router picks: with Claude reserved Gemini took
@@ -191,7 +195,8 @@ jobs:
           lines = [f"## Orchestrator dispatch ({mode})", ""]
           lines.append(
               f"In flight: {os.environ.get('INFLIGHT', '?')} of {os.environ['MAX_OPEN']}; "
-              f"room this tick: {os.environ.get('ORCH_MAX_REMOTE_PER_TICK', '?')}"
+              f"room this tick: {os.environ.get('ORCH_MAX_REMOTE_PER_TICK', '?')}; "
+              f"agents: {os.environ.get('ORCH_SEATS', '?')}"
           )
           if not plan_path.exists():
               lines += ["", "No plan was written (see the failed step)."]

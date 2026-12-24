@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { App } from "./App";
@@ -221,6 +221,32 @@ describe("App", () => {
     expect(screen.queryByText("Taxi")).toBeNull();
     expect(screen.getByText("Dinner")).toBeTruthy();
     expect(loadGroups()[0]?.expenses.map((e) => e.id)).toEqual(["e1"]);
+  });
+
+  it("deletes a group after confirming, goes home, and persists the deletion", () => {
+    const group = (id: string, name: string) => ({
+      id,
+      name,
+      currency: "NGN" as const,
+      people: [
+        { id: `${id}-p1`, name: "Ada" },
+        { id: `${id}-p2`, name: "Bayo" },
+      ],
+      expenses: [],
+    });
+    saveGroups([group("g1", "Lagos trip"), group("g2", "Office lunch")]);
+    window.location.hash = "#/groups/g1";
+    render(<App />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Delete group" }));
+    const confirm = screen.getByRole("group", { name: /^Delete Lagos trip/ });
+    fireEvent.click(within(confirm).getByRole("button", { name: "Delete group" }));
+
+    expect(window.location.hash).toBe("#/");
+    expect(screen.getByRole("heading", { level: 1, name: /split shared costs/i })).toBeTruthy();
+    expect(screen.queryByText("Lagos trip")).toBeNull();
+    expect(screen.getByText("Office lunch")).toBeTruthy();
+    expect(loadGroups().map((g) => g.id)).toEqual(["g2"]);
   });
 
   it("edits an expense in place, keeps its position in the list, and persists the change", () => {
