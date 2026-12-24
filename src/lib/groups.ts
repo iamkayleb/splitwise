@@ -44,9 +44,13 @@ export type RenamePersonResult = { ok: true; group: Group } | { ok: false; error
 
 export type AddPersonResult = { ok: true; group: Group } | { ok: false; error: string };
 
+export type RemovePersonResult = { ok: true; group: Group } | { ok: false; error: string };
+
 const BLANK_NAME_ERROR = "Give the group a name.";
 
 const BLANK_PERSON_ERROR = "Give this person a name.";
+
+const MISSING_PERSON_ERROR = "This person is no longer in this group. Go back to the group.";
 
 function duplicatePersonError(existing: Person): string {
   return `"${existing.name}" is already in this group. Give each person a different name.`;
@@ -128,7 +132,7 @@ export function renamePerson(group: Group, personId: string, name: string): Rena
   if (!trimmed) return { ok: false, error: BLANK_PERSON_ERROR };
 
   if (!group.people.some((person) => person.id === personId)) {
-    return { ok: false, error: "This person is no longer in this group. Go back to the group." };
+    return { ok: false, error: MISSING_PERSON_ERROR };
   }
 
   const key = trimmed.toLowerCase();
@@ -169,6 +173,43 @@ export function addPerson(group: Group, name: string, newId: () => string): AddP
   return {
     ok: true,
     group: { ...group, people: [...group.people, { id: newId(), name: trimmed }] },
+  };
+}
+
+/** Whether `personId` paid for, or shares, any of the group's expenses. */
+export function isInAnExpense(group: Group, personId: string): boolean {
+  return group.expenses.some(
+    (expense) => expense.paidBy === personId || expense.splitBetween.includes(personId),
+  );
+}
+
+/** The refusal shown for someone who cannot be removed because an expense names them. */
+export function inAnExpenseError(person: Person): string {
+  return `${person.name} is in an expense, so they can't be removed.`;
+}
+
+/**
+ * Returns a copy of `group` without the person whose id is `personId`, or an
+ * error message.
+ *
+ * Only someone in no expense can be removed: an expense that names a person who
+ * is gone could no longer say who paid or who shared it, and the balances would
+ * stop adding up to zero. A group also keeps at least `MIN_PEOPLE` people, as
+ * `createGroup` requires.
+ */
+export function removePerson(group: Group, personId: string): RemovePersonResult {
+  const person = group.people.find((p) => p.id === personId);
+  if (!person) return { ok: false, error: MISSING_PERSON_ERROR };
+
+  if (isInAnExpense(group, personId)) return { ok: false, error: inAnExpenseError(person) };
+
+  if (group.people.length <= MIN_PEOPLE) {
+    return { ok: false, error: `A group needs at least ${MIN_PEOPLE} people.` };
+  }
+
+  return {
+    ok: true,
+    group: { ...group, people: group.people.filter((p) => p.id !== personId) },
   };
 }
 
