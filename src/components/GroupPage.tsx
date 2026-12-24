@@ -41,10 +41,26 @@ type Props = {
   onEditExpense: (groupId: string, expense: Expense) => void;
   /** Removes the expense from the group. Throws when the browser refuses to store the change. */
   onDeleteExpense: (groupId: string, expenseId: string) => void;
+  /** Removes the whole group and goes home. Throws when the browser refuses to store the change. */
+  onDeleteGroup: (groupId: string) => void;
 };
 
+/** "Delete Lagos trip and its 2 expenses? This can't be undone." */
+function deleteGroupQuestion(group: Group): string {
+  const count = group.expenses.length;
+  const expenses =
+    count === 0 ? "" : count === 1 ? " and its 1 expense" : ` and its ${count} expenses`;
+  return `Delete ${group.name}${expenses}? This can't be undone.`;
+}
+
 /** The `#/groups/<id>` screen: see who is owed and who owes, add an expense, see the expenses. */
-export function GroupPage({ group, onAddExpense, onEditExpense, onDeleteExpense }: Props) {
+export function GroupPage({
+  group,
+  onAddExpense,
+  onEditExpense,
+  onDeleteExpense,
+  onDeleteGroup,
+}: Props) {
   const [description, setDescription] = useState("");
   const [amount, setAmount] = useState("");
   const [paidBy, setPaidBy] = useState(() => group?.people[0]?.id ?? "");
@@ -57,6 +73,8 @@ export function GroupPage({ group, onAddExpense, onEditExpense, onDeleteExpense 
   // The one expense row asking "Delete this expense?", if any.
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [confirmingGroupDelete, setConfirmingGroupDelete] = useState(false);
+  const [deleteGroupError, setDeleteGroupError] = useState<string | null>(null);
   // The summary text last copied, so "Summary copied" disappears once the
   // group changes and the clipboard no longer holds the current summary.
   const [copiedSummary, setCopiedSummary] = useState<string | null>(null);
@@ -221,6 +239,29 @@ export function GroupPage({ group, onAddExpense, onEditExpense, onDeleteExpense 
     } catch {
       setDeleteError(
         "The expense was not deleted: this browser refused to store the change. Allow this " +
+          "site to store data (it is turned off in some private windows), then delete it again.",
+      );
+    }
+  }
+
+  function askToDeleteGroup() {
+    setDeleteGroupError(null);
+    setConfirmingGroupDelete(true);
+    focusAfterRender.current = "cancel-delete-group";
+  }
+
+  function cancelDeleteGroup() {
+    setConfirmingGroupDelete(false);
+    focusAfterRender.current = "delete-group";
+  }
+
+  function confirmDeleteGroup() {
+    if (!group) return;
+    try {
+      onDeleteGroup(group.id);
+    } catch {
+      setDeleteGroupError(
+        "The group was not deleted: this browser refused to store the change. Allow this " +
           "site to store data (it is turned off in some private windows), then delete it again.",
       );
     }
@@ -615,6 +656,55 @@ export function GroupPage({ group, onAddExpense, onEditExpense, onDeleteExpense 
               );
             })}
           </ul>
+        )}
+      </section>
+
+      <section
+        aria-labelledby="danger-zone-heading"
+        className="rounded-card border border-default bg-surface p-card"
+      >
+        <h2 id="danger-zone-heading" className="font-heading text-lg text-ink">
+          Danger zone
+        </h2>
+        <p className="mb-4 mt-1 text-ds-sm text-muted">
+          Deleting this group removes it and all its expenses from this device.
+        </p>
+        {deleteGroupError && (
+          <p
+            role="alert"
+            className="mb-4 rounded-card border border-neg bg-surface p-card text-neg"
+          >
+            {deleteGroupError}
+          </p>
+        )}
+        {confirmingGroupDelete ? (
+          <div role="group" aria-labelledby="confirm-delete-group" className="flex flex-col gap-3">
+            <p id="confirm-delete-group" className="text-ds-sm font-semibold text-ink">
+              {deleteGroupQuestion(group)}
+            </p>
+            <div className="flex gap-2">
+              <button type="button" onClick={confirmDeleteGroup} className={dangerButtonClass}>
+                Delete group
+              </button>
+              <button
+                type="button"
+                id="cancel-delete-group"
+                onClick={cancelDeleteGroup}
+                className={secondaryLinkClass}
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        ) : (
+          <button
+            type="button"
+            id="delete-group"
+            onClick={askToDeleteGroup}
+            className={dangerButtonClass}
+          >
+            Delete group
+          </button>
         )}
       </section>
     </main>
