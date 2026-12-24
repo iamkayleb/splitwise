@@ -40,6 +40,8 @@ export type CreateGroupResult =
 
 export type RenameGroupResult = { ok: true; group: Group } | { ok: false; error: string };
 
+export type RenamePersonResult = { ok: true; group: Group } | { ok: false; error: string };
+
 const BLANK_NAME_ERROR = "Give the group a name.";
 
 export const MIN_PEOPLE = 2;
@@ -102,6 +104,45 @@ export function renameGroup(group: Group, name: string): RenameGroupResult {
   const trimmed = name.trim();
   if (!trimmed) return { ok: false, error: BLANK_NAME_ERROR };
   return { ok: true, group: { ...group, name: trimmed } };
+}
+
+/**
+ * Returns a copy of `group` with the person whose id is `personId` renamed to
+ * the trimmed `name`, or an error message.
+ *
+ * The person keeps their id, so every expense that points at them now shows the
+ * new name without being changed. The name may not match anyone else's,
+ * ignoring case, for the same reason `createGroup` refuses duplicates; it may
+ * match the person's own, so "ada" can be corrected to "Ada".
+ */
+export function renamePerson(group: Group, personId: string, name: string): RenamePersonResult {
+  const trimmed = name.trim();
+  if (!trimmed) return { ok: false, error: "Give this person a name." };
+
+  if (!group.people.some((person) => person.id === personId)) {
+    return { ok: false, error: "This person is no longer in this group. Go back to the group." };
+  }
+
+  const key = trimmed.toLowerCase();
+  const clash = group.people.find(
+    (person) => person.id !== personId && person.name.toLowerCase() === key,
+  );
+  if (clash) {
+    return {
+      ok: false,
+      error: `"${clash.name}" is already in this group. Give each person a different name.`,
+    };
+  }
+
+  return {
+    ok: true,
+    group: {
+      ...group,
+      people: group.people.map((person) =>
+        person.id === personId ? { ...person, name: trimmed } : person,
+      ),
+    },
+  };
 }
 
 /** `"1 person"`, `"3 people"`. */
