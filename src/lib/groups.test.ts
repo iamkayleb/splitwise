@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { createGroup, peopleCount, type GroupDraft } from "./groups";
+import { createGroup, peopleCount, renameGroup, type Group, type GroupDraft } from "./groups";
 
 function counter() {
   let n = 0;
@@ -75,5 +75,60 @@ describe("peopleCount", () => {
   it("counts people in words", () => {
     expect(peopleCount(1)).toBe("1 person");
     expect(peopleCount(3)).toBe("3 people");
+  });
+});
+
+describe("renameGroup", () => {
+  const sampleGroup = (): Group => ({
+    id: "g1",
+    name: "Lagos trip",
+    currency: "NGN",
+    people: [
+      { id: "p1", name: "Ada" },
+      { id: "p2", name: "Bayo" },
+    ],
+    expenses: [
+      {
+        id: "e1",
+        description: "Dinner",
+        amountMinor: 900000,
+        paidBy: "p1",
+        splitBetween: ["p1", "p2"],
+        createdAt: "2026-12-20T00:00:00.000Z",
+      },
+    ],
+  });
+
+  it("[AC-4] trims surrounding spaces and returns a new group with the updated name", () => {
+    const group = sampleGroup();
+    const result = renameGroup(group, "  Lagos trip 2027  ");
+    expect(result).toEqual({
+      ok: true,
+      group: { ...group, name: "Lagos trip 2027" },
+    });
+  });
+
+  it.each(["", "   ", "\t\n"])(
+    '[AC-4] refuses a blank or all-space name (%j) with "Give the group a name."',
+    (blank) => {
+      const group = sampleGroup();
+      expect(renameGroup(group, blank)).toEqual({
+        ok: false,
+        error: "Give the group a name.",
+      });
+    },
+  );
+
+  it("[AC-4] leaves the input group unchanged", () => {
+    const group = sampleGroup();
+    const snapshot = structuredClone(group);
+
+    const okResult = renameGroup(group, "New name");
+    expect(okResult.ok).toBe(true);
+    expect(group).toEqual(snapshot);
+
+    const errResult = renameGroup(group, "   ");
+    expect(errResult.ok).toBe(false);
+    expect(group).toEqual(snapshot);
   });
 });

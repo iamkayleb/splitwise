@@ -1,28 +1,41 @@
 import { useEffect, useState } from "react";
 
 import { GroupPage } from "./components/GroupPage";
+import { GroupSettings } from "./components/GroupSettings";
 import { NewGroup } from "./components/NewGroup";
 import { removeExpense } from "./lib/expenses";
 import { peopleCount, type Expense, type Group } from "./lib/groups";
 import { loadGroups, saveGroups } from "./lib/storage";
 
-type Route = { screen: "home" } | { screen: "new" } | { screen: "group"; id: string };
+type Route =
+  | { screen: "home" }
+  | { screen: "new" }
+  | { screen: "group"; id: string }
+  | { screen: "settings"; id: string };
+
+function decodeId(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
 
 /**
- * Hash routes (`#/new`, `#/groups/<id>`), so every screen works under the
- * GitHub Pages sub-path without a server to rewrite URLs. Anything
- * unrecognised is home, which always offers a next step.
+ * Hash routes (`#/new`, `#/groups/<id>`, `#/groups/<id>/settings`), so every
+ * screen works under the GitHub Pages sub-path without a server to rewrite
+ * URLs. Anything unrecognised is home, which always offers a next step.
  */
 function currentRoute(): Route {
   const hash = window.location.hash;
   if (hash === "#/new") return { screen: "new" };
+  const settingsMatch = /^#\/groups\/(.+)\/settings$/.exec(hash);
+  if (settingsMatch && settingsMatch[1]) {
+    return { screen: "settings", id: decodeId(settingsMatch[1]) };
+  }
   const match = /^#\/groups\/(.+)$/.exec(hash);
   if (match && match[1]) {
-    try {
-      return { screen: "group", id: decodeURIComponent(match[1]) };
-    } catch {
-      return { screen: "group", id: match[1] };
-    }
+    return { screen: "group", id: decodeId(match[1]) };
   }
   return { screen: "home" };
 }
@@ -45,6 +58,13 @@ export function App() {
     saveGroups(next);
     setGroups(next);
     window.location.hash = "#/";
+  }
+
+  function updateGroup(updated: Group) {
+    const next = loadGroups().map((group) => (group.id === updated.id ? updated : group));
+    saveGroups(next);
+    setGroups(next);
+    window.location.hash = `#/groups/${encodeURIComponent(updated.id)}`;
   }
 
   function addExpense(groupId: string, expense: Expense) {
@@ -79,6 +99,10 @@ export function App() {
   }
 
   if (route.screen === "new") return <NewGroup onCreate={addGroup} />;
+  if (route.screen === "settings") {
+    const group = groups.find((g) => g.id === route.id);
+    return <GroupSettings key={route.id} group={group} onSave={updateGroup} />;
+  }
   if (route.screen === "group") {
     const group = groups.find((g) => g.id === route.id);
     return (

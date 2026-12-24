@@ -7,6 +7,7 @@ import { newId } from "../lib/id";
 import { currencySymbol, formatMoney, formatMoneyInput } from "../lib/money";
 import { settleUp } from "../lib/settle";
 import { groupSummary } from "../lib/summary";
+import { GroupNotFound } from "./GroupNotFound";
 
 const inputClass =
   "block min-h-11 w-full rounded-input border border-row bg-input px-control-x py-control-y " +
@@ -72,33 +73,7 @@ export function GroupPage({ group, onAddExpense, onEditExpense, onDeleteExpense 
     focusAfterRender.current = null;
   });
 
-  if (!group) {
-    return (
-      <main className="mx-auto flex min-h-screen max-w-lg flex-col gap-6 px-6 py-12">
-        <header className="space-y-2">
-          <p className="text-ds-xs font-semibold uppercase tracking-[0.2em] text-accent">
-            Fairshare
-          </p>
-          <h1 className="font-heading text-3xl text-ink">Group not found</h1>
-          <p className="text-ds-base text-muted">
-            There is no group with that address on this device.
-          </p>
-        </header>
-        <div>
-          <a
-            href="#/"
-            className={
-              "inline-flex min-h-11 items-center justify-center rounded-btn bg-accent px-5 " +
-              "text-ds-base font-semibold text-accent-contrast focus-visible:outline " +
-              "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
-            }
-          >
-            All groups
-          </a>
-        </div>
-      </main>
-    );
-  }
+  if (!group) return <GroupNotFound />;
 
   const peopleById = new Map(group.people.map((person) => [person.id, person.name]));
   const balances = computeBalances(group);
@@ -233,9 +208,17 @@ export function GroupPage({ group, onAddExpense, onEditExpense, onDeleteExpense 
           <p className="text-ds-xs font-semibold uppercase tracking-[0.2em] text-accent">
             Fairshare
           </p>
-          <a href="#/" className={secondaryLinkClass}>
-            All groups
-          </a>
+          <div className="flex items-center gap-2">
+            <a
+              href={`#/groups/${encodeURIComponent(group.id)}/settings`}
+              className={secondaryLinkClass}
+            >
+              Settings
+            </a>
+            <a href="#/" className={secondaryLinkClass}>
+              All groups
+            </a>
+          </div>
         </div>
         <div>
           <h1 className="font-heading text-3xl text-ink">{group.name}</h1>
