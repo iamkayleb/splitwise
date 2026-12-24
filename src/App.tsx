@@ -184,8 +184,8 @@ function Home({ groups }: { groups: Group[] }) {
                     "focus-visible:outline-offset-[-2px] focus-visible:outline-accent"
                   }
                 >
-                  <div>
-                    <p className="text-ds-base font-semibold text-ink">{group.name}</p>
+                  <div className="min-w-0">
+                    <p className="break-words text-ds-base font-semibold text-ink">{group.name}</p>
                     <p className="text-ds-sm text-muted">
                       <span>{peopleCount(group.people.length)}</span>
                       <span aria-hidden="true"> · </span>
@@ -205,7 +205,7 @@ function Home({ groups }: { groups: Group[] }) {
                       )}
                     </p>
                   </div>
-                  <span aria-hidden="true" className="text-ds-sm text-muted">
+                  <span aria-hidden="true" className="shrink-0 text-ds-sm text-muted">
                     Open
                   </span>
                 </a>

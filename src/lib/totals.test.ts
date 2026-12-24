@@ -33,6 +33,10 @@ describe("groupTotalMinor", () => {
   });
 
   it("[AC-3] sums expense amounts in whole minor units without floating point", () => {
+    const cents = groupTotalMinor(groupWithExpenses([expense("e1", 10), expense("e2", 20)]));
+    expect(cents).toBe(30);
+    expect(Number.isSafeInteger(cents)).toBe(true);
+
     const total = groupTotalMinor(
       groupWithExpenses([expense("e1", 10), expense("e2", 20), expense("e3", 900000)]),
     );
