@@ -4,7 +4,7 @@ import { GroupPage } from "./components/GroupPage";
 import { GroupSettings, type SaveOptions } from "./components/GroupSettings";
 import { NewGroup } from "./components/NewGroup";
 import { removeExpense } from "./lib/expenses";
-import { peopleCount, type Expense, type Group } from "./lib/groups";
+import { peopleCount, removeGroup, type Expense, type Group } from "./lib/groups";
 import { formatMoney } from "./lib/money";
 import { loadGroups, saveGroups } from "./lib/storage";
 import { expenseCount, groupTotalMinor } from "./lib/totals";
