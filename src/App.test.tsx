@@ -50,7 +50,67 @@ describe("App", () => {
       "#/groups/g1",
     );
     expect(screen.getByText("2 people")).toBeTruthy();
+    expect(screen.getByText("No expenses yet")).toBeTruthy();
     expect(screen.getAllByRole("link", { name: "New group" })).toHaveLength(1);
+  });
+
+  it("shows each group's formatted total and expense count when it has expenses", () => {
+    saveGroups([
+      {
+        id: "g1",
+        name: "Lagos trip",
+        currency: "NGN",
+        people: [
+          { id: "p1", name: "Ada" },
+          { id: "p2", name: "Bayo" },
+        ],
+        expenses: [
+          {
+            id: "e1",
+            description: "Dinner",
+            amountMinor: 900000,
+            paidBy: "p1",
+            splitBetween: ["p1", "p2"],
+            createdAt: "2026-12-20T00:00:00.000Z",
+          },
+          {
+            id: "e2",
+            description: "Taxi",
+            amountMinor: 300000,
+            paidBy: "p2",
+            splitBetween: ["p1", "p2"],
+            createdAt: "2026-12-20T00:01:00.000Z",
+          },
+        ],
+      },
+      {
+        id: "g2",
+        name: "Flat",
+        currency: "GBP",
+        people: [
+          { id: "p3", name: "Chi" },
+          { id: "p4", name: "Dee" },
+        ],
+        expenses: [
+          {
+            id: "e3",
+            description: "Milk",
+            amountMinor: 250,
+            paidBy: "p3",
+            splitBetween: ["p3", "p4"],
+            createdAt: "2026-12-20T00:02:00.000Z",
+          },
+        ],
+      },
+    ]);
+    render(<App />);
+
+    const items = screen.getByTestId("groups-list").querySelectorAll("li");
+    expect(items).toHaveLength(2);
+    expect(items[0]?.textContent).toContain("₦12,000.00");
+    expect(items[0]?.textContent).toContain("2 expenses");
+    expect(items[1]?.textContent).toContain("£2.50");
+    expect(items[1]?.textContent).toContain("1 expense");
   });
 
   it("opens a group page from #/groups/<id> and shows Group not found for an unknown id", () => {

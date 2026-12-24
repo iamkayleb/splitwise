@@ -4,8 +4,10 @@ import { GroupPage } from "./components/GroupPage";
 import { GroupSettings } from "./components/GroupSettings";
 import { NewGroup } from "./components/NewGroup";
 import { removeExpense } from "./lib/expenses";
-import { peopleCount, removeGroup, type Expense, type Group } from "./lib/groups";
+import { peopleCount, type Expense, type Group } from "./lib/groups";
+import { formatMoney } from "./lib/money";
 import { loadGroups, saveGroups } from "./lib/storage";
+import { expenseCount, groupTotalMinor } from "./lib/totals";
 
 type Route =
   | { screen: "home" }
@@ -193,15 +195,28 @@ function Home({ groups }: { groups: Group[] }) {
                     "focus-visible:outline-offset-[-2px] focus-visible:outline-accent"
                   }
                 >
-                  <div>
-                    <p className="text-ds-base font-semibold text-ink">{group.name}</p>
+                  <div className="min-w-0">
+                    <p className="break-words text-ds-base font-semibold text-ink">{group.name}</p>
                     <p className="text-ds-sm text-muted">
                       <span>{peopleCount(group.people.length)}</span>
                       <span aria-hidden="true"> · </span>
                       <span>{group.currency}</span>
                     </p>
+                    <p className="text-ds-sm text-muted">
+                      {group.expenses.length === 0 ? (
+                        "No expenses yet"
+                      ) : (
+                        <>
+                          <span className="font-semibold text-ink">
+                            {formatMoney(groupTotalMinor(group), group.currency)}
+                          </span>
+                          <span aria-hidden="true"> · </span>
+                          <span>{expenseCount(group.expenses.length)}</span>
+                        </>
+                      )}
+                    </p>
                   </div>
-                  <span aria-hidden="true" className="text-ds-sm text-muted">
+                  <span aria-hidden="true" className="shrink-0 text-ds-sm text-muted">
                     Open
                   </span>
                 </a>
