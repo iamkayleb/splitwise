@@ -3,8 +3,11 @@ import { describe, expect, it, vi } from "vitest";
 import {
   addPerson,
   createGroup,
+  isInAnExpense,
+  MIN_PEOPLE,
   peopleCount,
   removeGroup,
+  removePerson,
   renameGroup,
   renamePerson,
   type Group,
@@ -352,5 +355,156 @@ describe("addPerson", () => {
 
     expect(addPerson(group, "   ", counter()).ok).toBe(false);
     expect(group).toEqual(snapshot);
+  });
+});
+
+describe("removePerson", () => {
+  // Ada paid for Dinner, Bayo shares it, Chi and Dayo are in no expense.
+  const sampleGroup = (): Group => ({
+    id: "g1",
+    name: "Lagos trip",
+    currency: "NGN",
+    people: [
+      { id: "p1", name: "Ada" },
+      { id: "p2", name: "Bayo" },
+      { id: "p3", name: "Chi" },
+      { id: "p4", name: "Dayo" },
+    ],
+    expenses: [
+      {
+        id: "e1",
+        description: "Dinner",
+        amountMinor: 900000,
+        paidBy: "p1",
+        splitBetween: ["p2"],
+        createdAt: "2026-12-20T00:00:00.000Z",
+      },
+    ],
+  });
+
+  const twoPeople = (): Group => ({
+    id: "g2",
+    name: "Office lunch",
+    currency: "NGN",
+    people: [
+      { id: "p1", name: "Ada" },
+      { id: "p2", name: "Bayo" },
+    ],
+    expenses: [],
+  });
+
+  it("[AC-4] removes only that person, keeping everyone else in order and the expenses unchanged", () => {
+    const group = sampleGroup();
+    expect(removePerson(group, "p3")).toEqual({
+      ok: true,
+      group: {
+        ...group,
+        people: [
+          { id: "p1", name: "Ada" },
+          { id: "p2", name: "Bayo" },
+          { id: "p4", name: "Dayo" },
+        ],
+      },
+    });
+  });
+
+  it("[AC-4] refuses someone who paid for an expense, naming them", () => {
+    expect(removePerson(sampleGroup(), "p1")).toEqual({
+      ok: false,
+      error: "Ada is in an expense, so they can't be removed.",
+    });
+  });
+
+  it("[AC-4] refuses someone who shares an expense without having paid for it", () => {
+    expect(removePerson(sampleGroup(), "p2")).toEqual({
+      ok: false,
+      error: "Bayo is in an expense, so they can't be removed.",
+    });
+  });
+
+  it("[AC-4] refuses someone in any expense, not only the first", () => {
+    const group = sampleGroup();
+    group.expenses.push({
+      id: "e2",
+      description: "Taxi",
+      amountMinor: 300000,
+      paidBy: "p2",
+      splitBetween: ["p2", "p4"],
+      createdAt: "2026-12-21T00:00:00.000Z",
+    });
+    expect(removePerson(group, "p4")).toEqual({
+      ok: false,
+      error: "Dayo is in an expense, so they can't be removed.",
+    });
+    expect(removePerson(group, "p3").ok).toBe(true);
+  });
+
+  it(`[AC-4] refuses to leave fewer than MIN_PEOPLE (${MIN_PEOPLE}) people`, () => {
+    for (const personId of ["p1", "p2"]) {
+      expect(removePerson(twoPeople(), personId)).toEqual({
+        ok: false,
+        error: "A group needs at least 2 people.",
+      });
+    }
+  });
+
+  it("[AC-4] allows removing down to exactly MIN_PEOPLE people", () => {
+    const three = twoPeople();
+    three.people.push({ id: "p3", name: "Chi" });
+    const result = removePerson(three, "p3");
+    expect(result.ok && result.group.people).toHaveLength(MIN_PEOPLE);
+  });
+
+  it("refuses an id that is not in the group", () => {
+    expect(removePerson(sampleGroup(), "nobody")).toEqual({
+      ok: false,
+      error: "This person is no longer in this group. Go back to the group.",
+    });
+  });
+
+  it("[AC-4] leaves the input group unchanged", () => {
+    const group = sampleGroup();
+    const snapshot = structuredClone(group);
+
+    const removed = removePerson(group, "p3");
+    expect(removed.ok).toBe(true);
+    expect(removed.ok && removed.group).not.toBe(group);
+    expect(group).toEqual(snapshot);
+
+    expect(removePerson(group, "p1").ok).toBe(false);
+    expect(group).toEqual(snapshot);
+
+    const pair = twoPeople();
+    const pairSnapshot = structuredClone(pair);
+    expect(removePerson(pair, "p1").ok).toBe(false);
+    expect(pair).toEqual(pairSnapshot);
+  });
+});
+
+describe("isInAnExpense", () => {
+  it("is true for whoever paid or shares an expense, and false for anyone else", () => {
+    const group: Group = {
+      id: "g1",
+      name: "Lagos trip",
+      currency: "NGN",
+      people: [
+        { id: "p1", name: "Ada" },
+        { id: "p2", name: "Bayo" },
+        { id: "p3", name: "Chi" },
+      ],
+      expenses: [
+        {
+          id: "e1",
+          description: "Dinner",
+          amountMinor: 900000,
+          paidBy: "p1",
+          splitBetween: ["p2"],
+          createdAt: "2026-12-20T00:00:00.000Z",
+        },
+      ],
+    };
+    expect(isInAnExpense(group, "p1")).toBe(true);
+    expect(isInAnExpense(group, "p2")).toBe(true);
+    expect(isInAnExpense(group, "p3")).toBe(false);
   });
 });

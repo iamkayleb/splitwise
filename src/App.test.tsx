@@ -427,4 +427,49 @@ describe("App", () => {
     goTo("#/groups/g1");
     expect(within(screen.getByTestId("expenses-list")).getByText("Adaeze")).toBeTruthy();
   });
+
+  it("removes a person in settings, stays there, persists it, and the group page no longer offers them", () => {
+    saveGroups([
+      {
+        id: "g1",
+        name: "Lagos trip",
+        currency: "NGN",
+        people: [
+          { id: "p1", name: "Ada" },
+          { id: "p2", name: "Bayo" },
+          { id: "p3", name: "Chi" },
+        ],
+        expenses: [
+          {
+            id: "e1",
+            description: "Dinner",
+            amountMinor: 900000,
+            paidBy: "p1",
+            splitBetween: ["p1", "p2"],
+            createdAt: "2026-12-20T00:00:00.000Z",
+          },
+        ],
+      },
+    ]);
+    window.location.hash = "#/groups/g1/settings";
+    render(<App />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Remove Chi" }));
+    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+
+    expect(window.location.hash).toBe("#/groups/g1/settings");
+    expect(screen.getByRole("heading", { level: 1, name: "Group settings" })).toBeTruthy();
+    expect(screen.getByTestId("people-list").textContent).not.toContain("Chi");
+    const saved = loadGroups()[0];
+    expect(saved?.people).toEqual([
+      { id: "p1", name: "Ada" },
+      { id: "p2", name: "Bayo" },
+    ]);
+    expect(saved?.expenses).toHaveLength(1);
+
+    goTo("#/groups/g1");
+    const forWhom = screen.getByRole("group", { name: "For whom" });
+    expect(within(forWhom).queryByRole("checkbox", { name: "Chi" })).toBeNull();
+    expect(within(forWhom).getAllByRole("checkbox")).toHaveLength(2);
+  });
 });

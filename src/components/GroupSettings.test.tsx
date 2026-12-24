@@ -231,4 +231,106 @@ describe("GroupSettings", () => {
       expect((screen.getByLabelText("Add a person") as HTMLInputElement).value).toBe("Chi");
     });
   });
+
+  describe("Remove a person", () => {
+    const withDinner: Group = {
+      ...group,
+      people: [
+        { id: "p1", name: "Ada" },
+        { id: "p2", name: "Bayo" },
+        { id: "p3", name: "Chi" },
+      ],
+      expenses: [
+        {
+          id: "e1",
+          description: "Dinner",
+          amountMinor: 900000,
+          paidBy: "p1",
+          splitBetween: ["p1", "p2"],
+          createdAt: "2026-12-20T00:00:00.000Z",
+        },
+      ],
+    };
+
+    function row(name: string) {
+      const item = within(screen.getByTestId("people-list"))
+        .getAllByRole("listitem")
+        .find((li) => li.textContent?.startsWith(name));
+      if (!item) throw new Error(`No row for ${name}`);
+      return item;
+    }
+
+    it("shows why someone in an expense can't be removed, instead of a Remove button", () => {
+      render(<GroupSettings group={withDinner} onSave={vi.fn()} />);
+
+      for (const name of ["Ada", "Bayo"]) {
+        expect(row(name).textContent).toContain(
+          `${name} is in an expense, so they can't be removed.`,
+        );
+        expect(within(row(name)).queryByRole("button", { name: /Remove/ })).toBeNull();
+      }
+      expect(within(row("Chi")).getByRole("button", { name: "Remove Chi" })).toBeTruthy();
+    });
+
+    it("asks on the row first, then removes the person and stays on settings", () => {
+      const onSave = vi.fn();
+      render(<GroupSettings group={withDinner} onSave={onSave} />);
+
+      fireEvent.click(screen.getByRole("button", { name: "Remove Chi" }));
+      const question = screen.getByRole("group", { name: "Remove Chi from Lagos trip?" });
+      expect(onSave).not.toHaveBeenCalled();
+      expect(document.activeElement).toBe(within(question).getByRole("button", { name: "Cancel" }));
+
+      fireEvent.click(within(question).getByRole("button", { name: "Remove" }));
+
+      expect(onSave).toHaveBeenCalledTimes(1);
+      expect(onSave).toHaveBeenCalledWith(
+        { ...withDinner, people: withDinner.people.slice(0, 2) },
+        { stayOnSettings: true },
+      );
+      expect(document.activeElement).toBe(screen.getByRole("heading", { name: "People" }));
+    });
+
+    it("Cancel keeps the person and returns focus to their Remove button", () => {
+      const onSave = vi.fn();
+      render(<GroupSettings group={withDinner} onSave={onSave} />);
+
+      fireEvent.click(screen.getByRole("button", { name: "Remove Chi" }));
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
+      expect(onSave).not.toHaveBeenCalled();
+      expect(screen.queryByRole("group", { name: "Remove Chi from Lagos trip?" })).toBeNull();
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: "Remove Chi" }));
+    });
+
+    it("refuses at once, without asking, to leave fewer than 2 people", () => {
+      const onSave = vi.fn();
+      render(<GroupSettings group={group} onSave={onSave} />);
+
+      fireEvent.click(screen.getByRole("button", { name: "Remove Bayo" }));
+
+      expect(onSave).not.toHaveBeenCalled();
+      expect(screen.queryByRole("group", { name: /Remove Bayo/ })).toBeNull();
+      expect(within(row("Bayo")).getByRole("alert").textContent).toBe(
+        "A group needs at least 2 people.",
+      );
+    });
+
+    it("keeps the question open when the browser refuses to store the change", () => {
+      render(
+        <GroupSettings
+          group={withDinner}
+          onSave={() => {
+            throw new Error("QuotaExceededError");
+          }}
+        />,
+      );
+
+      fireEvent.click(screen.getByRole("button", { name: "Remove Chi" }));
+      fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+
+      expect(screen.getByRole("alert").textContent).toMatch(/not saved/);
+      expect(screen.getByRole("group", { name: "Remove Chi from Lagos trip?" })).toBeTruthy();
+    });
+  });
 });
