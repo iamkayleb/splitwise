@@ -11,6 +11,7 @@ import { peopleCount, type Expense, type Group } from "../lib/groups";
 import { newId } from "../lib/id";
 import { currencySymbol, formatMoney, formatMoneyInput, parseMoney } from "../lib/money";
 import { settleUp } from "../lib/settle";
+import { spendingByPerson } from "../lib/spending";
 import { groupSummary } from "../lib/summary";
 import { GroupNotFound } from "./GroupNotFound";
 
@@ -107,6 +108,8 @@ export function GroupPage({
     balances,
     group.people.map((person) => person.id),
   );
+
+  const spending = spendingByPerson(group);
 
   const summary = groupSummary(group);
 
@@ -347,6 +350,47 @@ export function GroupPage({
           </ul>
         )}
       </section>
+
+      {group.expenses.length > 0 && (
+        <section aria-labelledby="paid-and-shares-heading" className="flex flex-col gap-3">
+          <h2 id="paid-and-shares-heading" className="font-heading text-lg text-ink">
+            Paid and shares
+          </h2>
+          <ul
+            data-testid="paid-and-shares-list"
+            className="divide-y divide-row rounded-card border border-default bg-surface"
+          >
+            {spending.map((entry) => {
+              const name = peopleById.get(entry.personId);
+              if (name === undefined) return null;
+              return (
+                <li
+                  key={entry.personId}
+                  className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 px-card py-3"
+                >
+                  <span className="min-w-0 break-words text-ds-base font-semibold text-ink">
+                    {name}
+                  </span>{" "}
+                  <span className="flex shrink-0 gap-4 text-ds-sm">
+                    <span>
+                      <span className="text-muted">Paid</span>{" "}
+                      <span className="text-ink">
+                        {formatMoney(entry.paidMinor, group.currency)}
+                      </span>
+                    </span>{" "}
+                    <span>
+                      <span className="text-muted">Share</span>{" "}
+                      <span className="text-ink">
+                        {formatMoney(entry.shareMinor, group.currency)}
+                      </span>
+                    </span>
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      )}
 
       <section aria-labelledby="settle-up-heading" className="flex flex-col gap-3">
         <h2 id="settle-up-heading" className="font-heading text-lg text-ink">

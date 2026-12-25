@@ -1,0 +1,44 @@
+import type { Group } from "./groups";
+import { expenseShares } from "./split";
+
+export type PersonSpending = { personId: string; paidMinor: number; shareMinor: number };
+
+/**
+ * How much each person paid for the group's expenses and how much of those
+ * expenses was theirs, in minor units. `paidMinor - shareMinor` is exactly the
+ * person's balance from `computeBalances`: this is the same sum, kept as its
+ * two halves so a person can see why they are owed or owe.
+ *
+ * Shares come from `expenseShares`, so an expense with exact parts counts each
+ * person's entered part and an equal split counts the same leftover minor
+ * units `computeBalances` does. An expense split between nobody is skipped, as
+ * `computeBalances` skips it.
+ *
+ * There is an entry for every person in the group, in the group's order,
+ * including people in no expense (0 and 0). An id an expense names that is not
+ * in the group still gets an entry, after the group's people, so the paid and
+ * share totals each still equal the total spent.
+ */
+export function spendingByPerson(group: Group): PersonSpending[] {
+  const spending = new Map<string, PersonSpending>(
+    group.people.map((person) => [person.id, { personId: person.id, paidMinor: 0, shareMinor: 0 }]),
+  );
+  const entry = (id: string): PersonSpending => {
+    let found = spending.get(id);
+    if (!found) {
+      found = { personId: id, paidMinor: 0, shareMinor: 0 };
+      spending.set(id, found);
+    }
+    return found;
+  };
+
+  for (const expense of group.expenses) {
+    if (expense.splitBetween.length === 0) continue;
+    entry(expense.paidBy).paidMinor += expense.amountMinor;
+    for (const [id, share] of expenseShares(expense)) {
+      entry(id).shareMinor += share;
+    }
+  }
+
+  return Array.from(spending.values());
+}
