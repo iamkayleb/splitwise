@@ -132,6 +132,34 @@ describe("storage", () => {
     expect("shares" in (group?.expenses[0] ?? {})).toBe(false);
   });
 
+  it("loads an expense saved without a date, as every earlier one was, unchanged", () => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ version: 1, groups: [lagos] }));
+    const [group] = loadGroups();
+    expect(group?.expenses).toEqual(lagos.expenses);
+    expect("date" in (group?.expenses[0] ?? {})).toBe(false);
+  });
+
+  it("loads an expense with a date back equal", () => {
+    const dated: Group = {
+      ...lagos,
+      expenses: [{ ...lagos.expenses[0]!, date: "2026-12-22" }],
+    };
+    saveGroups([dated]);
+    expect(loadGroups()).toEqual([dated]);
+  });
+
+  it.each([
+    ["an impossible day", "2026-02-30"],
+    ["an impossible month", "2026-13-01"],
+    ["a moment rather than a day", "2026-12-22T10:00:00.000Z"],
+    ["an empty string", ""],
+    ["a number", 20261222],
+  ])("drops a stored group whose expense has a date that is %s", (_, date) => {
+    const group = { ...flat, expenses: [{ ...lagos.expenses[0]!, paidBy: "p4", date }] };
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ version: 1, groups: [group, lagos] }));
+    expect(loadGroups()).toEqual([lagos]);
+  });
+
   it("loads an expense with valid shares back equal", () => {
     const exact: Group = {
       ...flat,

@@ -1,4 +1,5 @@
 import type { Expense, Group, Person } from "./groups";
+import { isCalendarDate } from "./dates";
 import { isCurrency } from "./money";
 
 export type { Expense, Group, Person };
@@ -64,6 +65,7 @@ function isExpense(value: unknown): value is Expense {
     value.splitBetween.every((id) => typeof id === "string") &&
     (value.shares === undefined ||
       isShares(value.shares, value.splitBetween as string[], value.amountMinor)) &&
+    (value.date === undefined || isCalendarDate(value.date)) &&
     typeof value.createdAt === "string"
   );
 }

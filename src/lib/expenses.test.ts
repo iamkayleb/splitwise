@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 
-import { createExpense, removeExpense, updateExpense, type ExpenseDraft } from "./expenses";
+import {
+  createExpense,
+  expenseDate,
+  removeExpense,
+  sortExpenses,
+  updateExpense,
+  type ExpenseDraft,
+} from "./expenses";
 import type { Expense, Group, Person } from "./groups";
 
 const people: Person[] = [
@@ -14,6 +21,7 @@ const lagos = { people, currency: "NGN" as const };
 const draft = (over: Partial<ExpenseDraft> = {}): ExpenseDraft => ({
   description: "Dinner",
   amount: "9000",
+  date: "2026-12-22",
   paidBy: "p1",
   splitBetween: ["p1", "p2", "p3"],
   splitMode: "equal",
@@ -39,6 +47,7 @@ describe("createExpense", () => {
         amountMinor: 900000,
         paidBy: "p1",
         splitBetween: ["p1", "p3"],
+        date: "2026-12-22",
         createdAt: "2026-12-20T00:00:00.000Z",
       },
     });
@@ -171,6 +180,7 @@ describe("updateExpense", () => {
         amountMinor: 1200050,
         paidBy: "p2",
         splitBetween: ["p1", "p3"],
+        date: "2026-12-22",
         createdAt: "2026-12-20T00:00:00.000Z",
       },
     });
@@ -234,6 +244,7 @@ describe("exact split", () => {
         paidBy: "p1",
         splitBetween: ["p1", "p2"],
         shares: { p1: 600000, p2: 300000 },
+        date: "2026-12-22",
         createdAt: "2026-12-20T00:00:00.000Z",
       },
     });
@@ -339,6 +350,7 @@ describe("weighted split", () => {
         paidBy: "p1",
         splitBetween: ["p1", "p2", "p3"],
         shares: { p1: 6000000, p2: 3000000, p3: 3000000 },
+        date: "2026-12-22",
         createdAt: "2026-12-20T00:00:00.000Z",
       },
     });
@@ -457,6 +469,7 @@ describe("weighted split", () => {
         ...existing,
         amountMinor: 12000000,
         shares: { p1: 6000000, p2: 3000000, p3: 3000000 },
+        date: "2026-12-22",
       },
     });
 
@@ -464,5 +477,134 @@ describe("weighted split", () => {
     expect(updateExpense(refused, existing, lagos)).toEqual(
       createExpense(refused, lagos, () => "e1"),
     );
+  });
+});
+
+describe("expense date", () => {
+  const existing: Expense = {
+    id: "e1",
+    description: "Taxi",
+    amountMinor: 300000,
+    paidBy: "p1",
+    splitBetween: ["p1", "p2"],
+    createdAt: "2026-12-24T09:00:00.000Z",
+  };
+
+  it("stores the day it was spent, which may be before the day it was entered", () => {
+    const result = createExpense(
+      draft({ date: "2026-12-22" }),
+      lagos,
+      () => "e1",
+      () => "2026-12-24T09:00:00.000Z",
+    );
+    expect(result.ok && result.expense.date).toBe("2026-12-22");
+    expect(result.ok && result.expense.createdAt).toBe("2026-12-24T09:00:00.000Z");
+  });
+
+  it.each(["", "   ", "2026-02-30", "2026-13-01", "22/12/2026", "2026-12-22T10:00"])(
+    "refuses the date %j",
+    (date) => {
+      const result = createExpense(draft({ date }), lagos, () => "e1");
+      expect(result).toEqual({
+        ok: false,
+        errors: { date: "Choose the date this was spent." },
+      });
+    },
+  );
+
+  it("reports a bad date alongside the other fields", () => {
+    const result = createExpense(draft({ description: "", date: "" }), lagos, () => "e1");
+    expect(result).toEqual({
+      ok: false,
+      errors: {
+        description: "Say what the expense was for.",
+        date: "Choose the date this was spent.",
+      },
+    });
+  });
+
+  it("updateExpense moves the date and keeps createdAt", () => {
+    const result = updateExpense(draft({ date: "2026-12-25" }), existing, lagos);
+    expect(result.ok && result.expense.date).toBe("2026-12-25");
+    expect(result.ok && result.expense.createdAt).toBe(existing.createdAt);
+  });
+
+  it("updateExpense dates an expense saved before dates existed", () => {
+    const result = updateExpense(draft({ date: "2026-12-23" }), existing, lagos);
+    expect(result.ok && result.expense.date).toBe("2026-12-23");
+  });
+
+  it("updateExpense refuses a bad date just like createExpense", () => {
+    const invalid = draft({ date: "2026-02-29" });
+    expect(updateExpense(invalid, existing, lagos)).toEqual(
+      createExpense(invalid, lagos, () => "e1"),
+    );
+  });
+
+  it("expenseDate is the stored date when there is one", () => {
+    expect(expenseDate({ ...existing, date: "2026-12-22" })).toBe("2026-12-22");
+  });
+
+  it("expenseDate falls back to the day of createdAt when there is no date", () => {
+    expect(expenseDate(existing)).toBe("2026-12-24");
+  });
+});
+
+describe("sortExpenses", () => {
+  const expense = (id: string, createdAt: string, date?: string): Expense => ({
+    id,
+    description: id,
+    amountMinor: 100,
+    paidBy: "p1",
+    splitBetween: ["p1", "p2"],
+    ...(date ? { date } : {}),
+    createdAt,
+  });
+
+  it("[AC-4] puts the most recent date first, whatever order they were entered in", () => {
+    const taxi = expense("taxi", "2026-12-24T09:00:00.000Z", "2026-12-22");
+    const dinner = expense("dinner", "2026-12-24T09:01:00.000Z", "2026-12-24");
+    const lunch = expense("lunch", "2026-12-24T09:02:00.000Z", "2026-12-23");
+    expect(sortExpenses([taxi, dinner, lunch]).map((e) => e.id)).toEqual([
+      "dinner",
+      "lunch",
+      "taxi",
+    ]);
+  });
+
+  it("[AC-4] puts the one entered last first when two share a date", () => {
+    const first = expense("first", "2026-12-22T09:00:00.000Z", "2026-12-22");
+    const second = expense("second", "2026-12-22T18:00:00.000Z", "2026-12-22");
+    expect(sortExpenses([first, second]).map((e) => e.id)).toEqual(["second", "first"]);
+    expect(sortExpenses([second, first]).map((e) => e.id)).toEqual(["second", "first"]);
+  });
+
+  it("[AC-4] dates an expense with no date by the day of its createdAt", () => {
+    const old = expense("old", "2026-12-23T12:00:00.000Z");
+    const before = expense("before", "2026-12-25T08:00:00.000Z", "2026-12-22");
+    const after = expense("after", "2026-12-20T08:00:00.000Z", "2026-12-24");
+    const sameDay = expense("same-day", "2026-12-23T08:00:00.000Z", "2026-12-23");
+    expect(sortExpenses([before, old, after, sameDay]).map((e) => e.id)).toEqual([
+      "after",
+      "old",
+      "same-day",
+      "before",
+    ]);
+  });
+
+  it("[AC-4] returns a new array and does not change its input", () => {
+    const input = [
+      expense("a", "2026-12-20T00:00:00.000Z", "2026-12-20"),
+      expense("b", "2026-12-20T00:01:00.000Z", "2026-12-21"),
+    ];
+    const snapshot = structuredClone(input);
+    const sorted = sortExpenses(input);
+    expect(sorted).not.toBe(input);
+    expect(sorted.map((e) => e.id)).toEqual(["b", "a"]);
+    expect(input).toEqual(snapshot);
+  });
+
+  it("returns an empty list for no expenses", () => {
+    expect(sortExpenses([])).toEqual([]);
   });
 });

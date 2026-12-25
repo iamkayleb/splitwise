@@ -1,11 +1,14 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 
 import { computeBalances } from "../lib/balances";
+import { calendarDate, formatCalendarDate } from "../lib/dates";
 import {
   createExpense,
+  expenseDate,
   formatPercentage,
   parsePercentage,
   parseShares,
+  sortExpenses,
   updateExpense,
   type ExpenseDraftErrors,
   type SplitMode,
@@ -73,6 +76,7 @@ export function GroupPage({
 }: Props) {
   const [description, setDescription] = useState("");
   const [amount, setAmount] = useState("");
+  const [date, setDate] = useState(() => calendarDate(new Date()));
   const [paidBy, setPaidBy] = useState(() => group?.people[0]?.id ?? "");
   const [splitBetween, setSplitBetween] = useState<string[]>(
     () => group?.people.map((person) => person.id) ?? [],
@@ -163,6 +167,7 @@ export function GroupPage({
     setEditingExpense(null);
     setDescription("");
     setAmount("");
+    setDate(calendarDate(new Date()));
     setPaidBy(targetGroup.people[0]?.id ?? "");
     setSplitBetween(targetGroup.people.map((person) => person.id));
     setSplitMode("equal");
@@ -178,6 +183,7 @@ export function GroupPage({
     setEditingExpense(expense);
     setDescription(expense.description);
     setAmount(formatMoneyInput(expense.amountMinor));
+    setDate(expenseDate(expense));
     setPaidBy(expense.paidBy);
     setSplitBetween(expense.splitBetween);
     setSplitMode(expense.shares ? "exact" : "equal");
@@ -204,7 +210,16 @@ export function GroupPage({
     if (!group) return;
     setSaveError(null);
 
-    const draft = { description, amount, paidBy, splitBetween, splitMode, exactAmounts, weights };
+    const draft = {
+      description,
+      amount,
+      date,
+      paidBy,
+      splitBetween,
+      splitMode,
+      exactAmounts,
+      weights,
+    };
     const result = editingExpense
       ? updateExpense(draft, editingExpense, group)
       : createExpense(draft, group, newId);
@@ -214,6 +229,8 @@ export function GroupPage({
         document.getElementById("expense-description")?.focus();
       } else if (result.errors.amount) {
         document.getElementById("expense-amount")?.focus();
+      } else if (result.errors.date) {
+        document.getElementById("expense-date")?.focus();
       } else if (result.errors.exactAmounts && splitPeople[0]) {
         document.getElementById(`exact-amount-${splitPeople[0].id}`)?.focus();
       } else if (result.errors.weights && splitPeople[0]) {
@@ -550,6 +567,26 @@ export function GroupPage({
             )}
           </div>
 
+          <div className="space-y-2">
+            <label htmlFor="expense-date" className="block text-ds-sm font-semibold text-ink">
+              Date
+            </label>
+            <input
+              id="expense-date"
+              type="date"
+              value={date}
+              onChange={(e) => setDate(e.target.value)}
+              aria-invalid={errors.date ? true : undefined}
+              aria-describedby={errors.date ? "expense-date-error" : undefined}
+              className={inputClass}
+            />
+            {errors.date && (
+              <p id="expense-date-error" role="alert" className="text-ds-sm text-neg">
+                {errors.date}
+              </p>
+            )}
+          </div>
+
           <fieldset className="space-y-2">
             <legend className="mb-2 text-ds-sm font-semibold text-ink">Paid by</legend>
             <div className="flex flex-wrap gap-2">
@@ -794,7 +831,8 @@ export function GroupPage({
             data-testid="expenses-list"
             className="divide-y divide-row rounded-card border border-default bg-surface"
           >
-            {group.expenses.map((expense) => {
+            {sortExpenses(group.expenses).map((expense) => {
+              const day = expenseDate(expense);
               const payerName = peopleById.get(expense.paidBy) ?? "Someone";
               const splitNames = expense.splitBetween
                 .map((id) => peopleById.get(id))
@@ -813,6 +851,10 @@ export function GroupPage({
                         {expense.description}
                       </p>
                       <p className="text-ds-sm text-muted">
+                        <time dateTime={day} className="text-ink">
+                          {formatCalendarDate(day)}
+                        </time>
+                        <span aria-hidden="true"> · </span>
                         Paid by <span className="text-ink">{payerName}</span>
                         <span aria-hidden="true"> · </span>
                         <span>{splitText}</span>

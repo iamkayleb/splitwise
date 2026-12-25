@@ -21,6 +21,12 @@ export type Expense = {
    * field existed was.
    */
   shares?: Record<string, number>;
+  /**
+   * The day the money was spent, `YYYY-MM-DD`, which may be days before it was
+   * entered. Absent on expenses saved before this field existed; those are
+   * dated by `createdAt` (see `expenseDate`).
+   */
+  date?: string;
   createdAt: string;
 };
 
