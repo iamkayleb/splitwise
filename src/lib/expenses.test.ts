@@ -18,6 +18,7 @@ const draft = (over: Partial<ExpenseDraft> = {}): ExpenseDraft => ({
   splitBetween: ["p1", "p2", "p3"],
   splitMode: "equal",
   exactAmounts: {},
+  weights: {},
   ...over,
 });
 
@@ -313,5 +314,155 @@ describe("exact split", () => {
 
     const refused = updateExpense(exact({ p1: "6000", p2: "2000" }), existing, lagos);
     expect(refused).toEqual(createExpense(exact({ p1: "6000", p2: "2000" }), lagos, () => "e1"));
+  });
+});
+
+describe("weighted split", () => {
+  const byShares = (weights: Record<string, string>, over: Partial<ExpenseDraft> = {}) =>
+    draft({ amount: "120000", splitMode: "shares", weights, ...over });
+  const byPercent = (weights: Record<string, string>, over: Partial<ExpenseDraft> = {}) =>
+    draft({ amount: "10000", splitMode: "percent", weights, ...over });
+
+  it("divides the amount by shares and stores the parts as shares, in the group's order", () => {
+    const result = createExpense(
+      byShares({ p3: "1", p2: "1", p1: "2" }),
+      lagos,
+      () => "e1",
+      () => "2026-12-20T00:00:00.000Z",
+    );
+    expect(result).toEqual({
+      ok: true,
+      expense: {
+        id: "e1",
+        description: "Dinner",
+        amountMinor: 12000000,
+        paidBy: "p1",
+        splitBetween: ["p1", "p2", "p3"],
+        shares: { p1: 6000000, p2: 3000000, p3: 3000000 },
+        createdAt: "2026-12-20T00:00:00.000Z",
+      },
+    });
+    expect(result.ok && Object.keys(result.expense.shares ?? {})).toEqual(["p1", "p2", "p3"]);
+  });
+
+  it("divides the amount by percentages, including ones with decimals", () => {
+    const result = createExpense(byPercent({ p1: "50", p2: "25", p3: "25" }), lagos, () => "e1");
+    expect(result.ok && result.expense.shares).toEqual({ p1: 500000, p2: 250000, p3: 250000 });
+
+    const thirds = createExpense(
+      byPercent({ p1: "33.33", p2: "33.33", p3: "33.34" }, { amount: "100" }),
+      lagos,
+      () => "e1",
+    );
+    expect(thirds.ok && thirds.expense.shares).toEqual({ p1: 3333, p2: 3333, p3: 3334 });
+  });
+
+  it("gives leftover minor units by largest remainder, so the parts add up to the amount", () => {
+    const result = createExpense(
+      byShares({ p1: "1", p2: "1", p3: "1" }, { amount: "10" }),
+      lagos,
+      () => "e1",
+    );
+    expect(result.ok && result.expense.shares).toEqual({ p1: 334, p2: 333, p3: 333 });
+  });
+
+  it("keeps a ticked person with zero shares, owing nothing", () => {
+    const result = createExpense(byShares({ p1: "1", p2: "0", p3: "1" }), lagos, () => "e1");
+    expect(result.ok && result.expense.shares).toEqual({ p1: 6000000, p2: 0, p3: 6000000 });
+  });
+
+  it.each([
+    ["a fraction", { p1: "1.5", p2: "1", p3: "1" }],
+    ["a negative number", { p1: "-1", p2: "1", p3: "1" }],
+    ["a word", { p1: "two", p2: "1", p3: "1" }],
+    ["a blank", { p1: "2", p2: "", p3: "1" }],
+    ["nothing at all", { p1: "2", p2: "1" }],
+    ["zero in total", { p1: "0", p2: "0", p3: "0" }],
+  ])("refuses shares with %s", (_, weights) => {
+    const result = createExpense(byShares(weights), lagos, () => "e1");
+    expect(result).toEqual({
+      ok: false,
+      errors: { weights: "Give each person a whole number of shares, at least one in total." },
+    });
+  });
+
+  it("refuses percentages that do not add up to 100, naming the total", () => {
+    const result = createExpense(byPercent({ p1: "50", p2: "25", p3: "15" }), lagos, () => "e1");
+    expect(result).toEqual({
+      ok: false,
+      errors: { weights: "The percentages add up to 90%, not 100%." },
+    });
+
+    const over = createExpense(byPercent({ p1: "50", p2: "25", p3: "25.5" }), lagos, () => "e1");
+    expect(!over.ok && over.errors.weights).toBe("The percentages add up to 100.5%, not 100%.");
+  });
+
+  it.each(["", "abc", "-10", "12.345"])("refuses a ticked person whose percentage is %j", (pct) => {
+    const result = createExpense(byPercent({ p1: "75", p2: "25", p3: pct }), lagos, () => "e1");
+    expect(result).toEqual({
+      ok: false,
+      errors: { weights: "Enter Chi's percentage, such as 25, or untick them under For whom." },
+    });
+  });
+
+  it("ignores a weight typed for someone who is not ticked", () => {
+    const result = createExpense(
+      byPercent({ p1: "50", p2: "50", p3: "40" }, { splitBetween: ["p1", "p2"] }),
+      lagos,
+      () => "e1",
+    );
+    expect(result.ok && result.expense.shares).toEqual({ p1: 500000, p2: 500000 });
+  });
+
+  it("still checks the weights when the amount is invalid, and reports both", () => {
+    const result = createExpense(
+      byPercent({ p1: "50", p2: "25", p3: "15" }, { amount: "" }),
+      lagos,
+      () => "e1",
+    );
+    expect(!result.ok && Object.keys(result.errors).sort()).toEqual(["amount", "weights"]);
+  });
+
+  it("does not read the weights in equal or exact mode", () => {
+    const equal = createExpense(draft({ weights: { p1: "2" } }), lagos, () => "e1");
+    expect(equal.ok && "shares" in equal.expense).toBe(false);
+
+    const exact = createExpense(
+      draft({
+        splitMode: "exact",
+        splitBetween: ["p1", "p2"],
+        exactAmounts: { p1: "6000", p2: "3000" },
+        weights: { p1: "x" },
+      }),
+      lagos,
+      () => "e1",
+    );
+    expect(exact.ok && exact.expense.shares).toEqual({ p1: 600000, p2: 300000 });
+  });
+
+  it("updateExpense stores weighted parts and refuses bad weights just like createExpense", () => {
+    const existing: Expense = {
+      id: "e1",
+      description: "Dinner",
+      amountMinor: 900000,
+      paidBy: "p1",
+      splitBetween: ["p1", "p2", "p3"],
+      createdAt: "2026-12-20T00:00:00.000Z",
+    };
+
+    const updated = updateExpense(byShares({ p1: "2", p2: "1", p3: "1" }), existing, lagos);
+    expect(updated).toEqual({
+      ok: true,
+      expense: {
+        ...existing,
+        amountMinor: 12000000,
+        shares: { p1: 6000000, p2: 3000000, p3: 3000000 },
+      },
+    });
+
+    const refused = byPercent({ p1: "50", p2: "25", p3: "15" });
+    expect(updateExpense(refused, existing, lagos)).toEqual(
+      createExpense(refused, lagos, () => "e1"),
+    );
   });
 });
