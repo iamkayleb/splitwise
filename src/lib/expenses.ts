@@ -1,3 +1,4 @@
+import { isCalendarDate } from "./dates";
 import type { Expense, Group } from "./groups";
 import { formatMoney, parseMoney } from "./money";
 import { splitByWeights } from "./split";
@@ -8,6 +9,8 @@ export type SplitMode = "equal" | "exact" | "shares" | "percent";
 export type ExpenseDraft = {
   description: string;
   amount: string;
+  /** The day it was spent, `YYYY-MM-DD`, as the date input gives it. */
+  date: string;
   paidBy: string;
   splitBetween: string[];
   /**
@@ -31,6 +34,7 @@ export type ExpenseContext = Pick<Group, "people" | "currency">;
 export type ExpenseDraftErrors = {
   description?: string;
   amount?: string;
+  date?: string;
   paidBy?: string;
   splitBetween?: string;
   exactAmounts?: string;
@@ -119,6 +123,7 @@ type ValidatedDraft =
         paidBy: string;
         splitBetween: string[];
         shares?: Record<string, number>;
+        date: string;
       };
     }
   | { ok: false; errors: ExpenseDraftErrors };
@@ -149,6 +154,10 @@ function validateExpenseDraft(draft: ExpenseDraft, group: ExpenseContext): Valid
   const amountMinor = parseMoney(draft.amount);
   if (amountMinor === null) {
     errors.amount = "Enter a positive amount, such as 9000 or 12.50.";
+  }
+
+  if (!isCalendarDate(draft.date)) {
+    errors.date = "Choose the date this was spent.";
   }
 
   const validIds = new Set(people.map((person) => person.id));
@@ -197,6 +206,7 @@ function validateExpenseDraft(draft: ExpenseDraft, group: ExpenseContext): Valid
   if (
     errors.description ||
     errors.amount ||
+    errors.date ||
     errors.paidBy ||
     errors.splitBetween ||
     errors.exactAmounts ||
@@ -213,6 +223,7 @@ function validateExpenseDraft(draft: ExpenseDraft, group: ExpenseContext): Valid
       paidBy: draft.paidBy,
       splitBetween,
       ...(shares ? { shares } : {}),
+      date: draft.date,
     },
   };
 }
@@ -274,4 +285,25 @@ export function updateExpense(
 export function removeExpense(group: Group, expenseId: string): Group {
   if (!group.expenses.some((expense) => expense.id === expenseId)) return group;
   return { ...group, expenses: group.expenses.filter((expense) => expense.id !== expenseId) };
+}
+
+/**
+ * The day an expense was spent, `YYYY-MM-DD`. An expense saved before dates
+ * existed has none, so it falls back to the day it was entered: the date part
+ * of `createdAt`, which is in UTC.
+ */
+export function expenseDate(expense: Expense): string {
+  return expense.date ?? expense.createdAt.slice(0, 10);
+}
+
+/**
+ * The expenses as the list shows them: the most recent day first and, within a
+ * day, the one entered last first. A new array; the one passed in is not changed.
+ */
+export function sortExpenses(expenses: Expense[]): Expense[] {
+  // Both are ISO 8601, so comparing the text compares the dates.
+  const newestFirst = (a: string, b: string) => (a < b ? 1 : a > b ? -1 : 0);
+  return [...expenses].sort(
+    (a, b) => newestFirst(expenseDate(a), expenseDate(b)) || newestFirst(a.createdAt, b.createdAt),
+  );
 }

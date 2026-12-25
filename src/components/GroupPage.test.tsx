@@ -383,6 +383,114 @@ describe("GroupPage", () => {
     expect(screen.getByRole("alert").textContent).toMatch(/not saved/);
   });
 
+  describe("expense dates", () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    const taxi: Expense = {
+      id: "e1",
+      description: "Taxi",
+      amountMinor: 300000,
+      paidBy: "p1",
+      splitBetween: ["p1", "p2"],
+      date: "2026-12-22",
+      createdAt: "2026-12-24T09:00:00.000Z",
+    };
+    const dinner: Expense = {
+      ...taxi,
+      id: "e2",
+      description: "Dinner",
+      date: "2026-12-24",
+      createdAt: "2026-12-24T09:01:00.000Z",
+    };
+    const lunch: Expense = {
+      ...taxi,
+      id: "e3",
+      description: "Lunch",
+      date: "2026-12-23",
+      createdAt: "2026-12-24T09:02:00.000Z",
+    };
+
+    it("opens the add form on today's date and stores the date chosen", () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(new Date(2026, 11, 25, 10, 0));
+      const onAddExpense = vi.fn();
+      renderGroupPage(group, { onAddExpense });
+
+      const dateInput = screen.getByLabelText("Date") as HTMLInputElement;
+      expect(dateInput.type).toBe("date");
+      expect(dateInput.value).toBe("2026-12-25");
+
+      fireEvent.change(screen.getByLabelText("Description"), { target: { value: "Taxi" } });
+      fireEvent.change(screen.getByLabelText("Amount"), { target: { value: "3000" } });
+      fireEvent.change(dateInput, { target: { value: "2026-12-22" } });
+      fireEvent.click(screen.getByRole("button", { name: "Add expense" }));
+
+      expect(onAddExpense).toHaveBeenCalledWith(
+        "g1",
+        expect.objectContaining({ description: "Taxi", date: "2026-12-22" }),
+      );
+      expect((screen.getByLabelText("Date") as HTMLInputElement).value).toBe("2026-12-25");
+    });
+
+    it("refuses an empty date and moves focus to it", () => {
+      const onAddExpense = vi.fn();
+      renderGroupPage(group, { onAddExpense });
+
+      fireEvent.change(screen.getByLabelText("Description"), { target: { value: "Taxi" } });
+      fireEvent.change(screen.getByLabelText("Amount"), { target: { value: "3000" } });
+      fireEvent.change(screen.getByLabelText("Date"), { target: { value: "" } });
+      fireEvent.click(screen.getByRole("button", { name: "Add expense" }));
+
+      expect(onAddExpense).not.toHaveBeenCalled();
+      expect(screen.getByRole("alert").textContent).toBe("Choose the date this was spent.");
+      expect(document.activeElement).toBe(screen.getByLabelText("Date"));
+    });
+
+    it("lists the most recent date first and shows each expense's date", () => {
+      renderGroupPage({ ...group, expenses: [taxi, dinner, lunch] });
+
+      const items = within(screen.getByTestId("expenses-list")).getAllByRole("listitem");
+      expect(items.map((item) => item.querySelector("p")?.textContent)).toEqual([
+        "Dinner",
+        "Lunch",
+        "Taxi",
+      ]);
+      expect(items.map((item) => item.querySelector("time")?.textContent)).toEqual([
+        "24 Dec 2026",
+        "23 Dec 2026",
+        "22 Dec 2026",
+      ]);
+      expect(items[0]?.querySelector("time")?.getAttribute("dateTime")).toBe("2026-12-24");
+    });
+
+    it("dates an expense saved before dates existed by the day it was entered", () => {
+      const undated: Expense = { ...taxi };
+      delete undated.date;
+      renderGroupPage({ ...group, expenses: [undated] });
+
+      expect(screen.getByTestId("expenses-list").querySelector("time")?.textContent).toBe(
+        "24 Dec 2026",
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Edit Taxi" }));
+      expect((screen.getByLabelText("Date") as HTMLInputElement).value).toBe("2026-12-24");
+    });
+
+    it("fills the expense's date when editing and saves the new one", () => {
+      const onEditExpense = vi.fn();
+      renderGroupPage({ ...group, expenses: [taxi, dinner, lunch] }, { onEditExpense });
+
+      fireEvent.click(screen.getByRole("button", { name: "Edit Taxi" }));
+      expect((screen.getByLabelText("Date") as HTMLInputElement).value).toBe("2026-12-22");
+
+      fireEvent.change(screen.getByLabelText("Date"), { target: { value: "2026-12-25" } });
+      fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+
+      expect(onEditExpense).toHaveBeenCalledWith("g1", { ...taxi, date: "2026-12-25" });
+    });
+  });
+
   describe("editing an expense", () => {
     const withTwo: Group = {
       ...group,
@@ -446,6 +554,7 @@ describe("GroupPage", () => {
         amountMinor: 200000,
         paidBy: "p2",
         splitBetween: ["p2", "p3"],
+        date: "2026-12-20",
         createdAt: "2026-12-20T00:01:00.000Z",
       });
       expect(screen.getByRole("heading", { level: 2, name: "Add expense" })).toBeTruthy();
@@ -527,6 +636,7 @@ describe("GroupPage", () => {
         amountMinor: 600000,
         paidBy: "p3",
         splitBetween: ["p1", "p3"],
+        date: "2026-12-20",
         createdAt: "2026-12-20T00:00:00.000Z",
       });
     });

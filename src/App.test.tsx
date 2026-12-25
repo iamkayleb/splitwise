@@ -317,6 +317,7 @@ describe("App", () => {
         amountMinor: 1200000,
         paidBy: "p1",
         splitBetween: ["p1", "p2"],
+        date: "2026-12-20",
         createdAt: "2026-12-20T00:00:00.000Z",
       },
       {
@@ -325,6 +326,7 @@ describe("App", () => {
         amountMinor: 300000,
         paidBy: "p1",
         splitBetween: ["p1", "p2"],
+        date: "2026-12-20",
         createdAt: "2026-12-20T00:00:00.000Z",
       },
     ]);
