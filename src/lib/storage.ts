@@ -1,4 +1,4 @@
-import type { Expense, Group, Person } from "./groups";
+import { NOTE_MAX_LENGTH, type Expense, type Group, type Person } from "./groups";
 import { isCategory } from "./categories";
 import { isCalendarDate } from "./dates";
 import { isCurrency } from "./money";
@@ -68,6 +68,8 @@ function isExpense(value: unknown): value is Expense {
       isShares(value.shares, value.splitBetween as string[], value.amountMinor)) &&
     (value.date === undefined || isCalendarDate(value.date)) &&
     (value.category === undefined || isCategory(value.category)) &&
+    (value.note === undefined ||
+      (typeof value.note === "string" && value.note.length <= NOTE_MAX_LENGTH)) &&
     typeof value.createdAt === "string"
   );
 }

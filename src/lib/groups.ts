@@ -33,8 +33,18 @@ export type Expense = {
    * are shown as "Other" (see `expenseCategory`).
    */
   category?: Category;
+  /**
+   * Anything worth remembering about it, such as "Includes Bayo's birthday
+   * cake": trimmed, at most `NOTE_MAX_LENGTH` characters, and absent rather
+   * than empty when there is none. Absent on expenses saved before this field
+   * existed.
+   */
+  note?: string;
   createdAt: string;
 };
+
+/** The longest note an expense may carry. */
+export const NOTE_MAX_LENGTH = 200;
 
 export type Group = {
   id: string;
