@@ -1,4 +1,5 @@
 import type { Expense, Group, Person } from "./groups";
+import { isCategory } from "./categories";
 import { isCalendarDate } from "./dates";
 import { isCurrency } from "./money";
 
@@ -66,6 +67,7 @@ function isExpense(value: unknown): value is Expense {
     (value.shares === undefined ||
       isShares(value.shares, value.splitBetween as string[], value.amountMinor)) &&
     (value.date === undefined || isCalendarDate(value.date)) &&
+    (value.category === undefined || isCategory(value.category)) &&
     typeof value.createdAt === "string"
   );
 }

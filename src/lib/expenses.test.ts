@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { CATEGORIES } from "./categories";
 import {
   createExpense,
   expenseDate,
@@ -22,6 +23,7 @@ const draft = (over: Partial<ExpenseDraft> = {}): ExpenseDraft => ({
   description: "Dinner",
   amount: "9000",
   date: "2026-12-22",
+  category: "Other",
   paidBy: "p1",
   splitBetween: ["p1", "p2", "p3"],
   splitMode: "equal",
@@ -48,6 +50,7 @@ describe("createExpense", () => {
         paidBy: "p1",
         splitBetween: ["p1", "p3"],
         date: "2026-12-22",
+        category: "Other",
         createdAt: "2026-12-20T00:00:00.000Z",
       },
     });
@@ -181,6 +184,7 @@ describe("updateExpense", () => {
         paidBy: "p2",
         splitBetween: ["p1", "p3"],
         date: "2026-12-22",
+        category: "Other",
         createdAt: "2026-12-20T00:00:00.000Z",
       },
     });
@@ -245,6 +249,7 @@ describe("exact split", () => {
         splitBetween: ["p1", "p2"],
         shares: { p1: 600000, p2: 300000 },
         date: "2026-12-22",
+        category: "Other",
         createdAt: "2026-12-20T00:00:00.000Z",
       },
     });
@@ -351,6 +356,7 @@ describe("weighted split", () => {
         splitBetween: ["p1", "p2", "p3"],
         shares: { p1: 6000000, p2: 3000000, p3: 3000000 },
         date: "2026-12-22",
+        category: "Other",
         createdAt: "2026-12-20T00:00:00.000Z",
       },
     });
@@ -470,6 +476,7 @@ describe("weighted split", () => {
         amountMinor: 12000000,
         shares: { p1: 6000000, p2: 3000000, p3: 3000000 },
         date: "2026-12-22",
+        category: "Other",
       },
     });
 
@@ -547,6 +554,50 @@ describe("expense date", () => {
 
   it("expenseDate falls back to the day of createdAt when there is no date", () => {
     expect(expenseDate(existing)).toBe("2026-12-24");
+  });
+});
+
+describe("expense category", () => {
+  const existing: Expense = {
+    id: "e1",
+    description: "Taxi",
+    amountMinor: 300000,
+    paidBy: "p1",
+    splitBetween: ["p1", "p2"],
+    date: "2026-12-22",
+    createdAt: "2026-12-22T09:00:00.000Z",
+  };
+
+  it.each(CATEGORIES)("stores the category %j", (category) => {
+    const result = createExpense(draft({ category }), lagos, () => "e1");
+    expect(result.ok && result.expense.category).toBe(category);
+  });
+
+  it.each(["", "Fuel", "transport", " Transport"])("[AC-3] refuses the category %j", (category) => {
+    const result = createExpense(draft({ category }), lagos, () => "e1");
+    expect(result).toEqual({
+      ok: false,
+      errors: { category: "Choose a category from the list." },
+    });
+  });
+
+  it("updateExpense changes the category and keeps createdAt", () => {
+    const transport = { ...existing, category: "Transport" as const };
+    const result = updateExpense(draft({ category: "Activities" }), transport, lagos);
+    expect(result.ok && result.expense.category).toBe("Activities");
+    expect(result.ok && result.expense.createdAt).toBe(existing.createdAt);
+  });
+
+  it("updateExpense gives a category to an expense saved before categories existed", () => {
+    const result = updateExpense(draft({ category: "Transport" }), existing, lagos);
+    expect(result.ok && result.expense.category).toBe("Transport");
+  });
+
+  it("updateExpense refuses an unknown category just like createExpense", () => {
+    const invalid = draft({ category: "Fuel" });
+    expect(updateExpense(invalid, existing, lagos)).toEqual(
+      createExpense(invalid, lagos, () => "e1"),
+    );
   });
 });
 

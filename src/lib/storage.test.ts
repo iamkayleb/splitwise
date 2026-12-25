@@ -148,6 +148,34 @@ describe("storage", () => {
     expect(loadGroups()).toEqual([dated]);
   });
 
+  it("loads an expense saved without a category, as every earlier one was, unchanged", () => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ version: 1, groups: [lagos] }));
+    const [group] = loadGroups();
+    expect(group?.expenses).toEqual(lagos.expenses);
+    expect("category" in (group?.expenses[0] ?? {})).toBe(false);
+  });
+
+  it("loads an expense with a category back equal", () => {
+    const categorized: Group = {
+      ...lagos,
+      expenses: [{ ...lagos.expenses[0]!, category: "Transport" }],
+    };
+    saveGroups([categorized]);
+    expect(loadGroups()).toEqual([categorized]);
+  });
+
+  it.each([
+    ["not on the list", "Fuel"],
+    ["in the wrong case", "transport"],
+    ["padded with spaces", " Transport "],
+    ["an empty string", ""],
+    ["a number", 1],
+  ])("[AC-3] drops a stored group whose expense has a category that is %s", (_, category) => {
+    const group = { ...flat, expenses: [{ ...lagos.expenses[0]!, paidBy: "p4", category }] };
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ version: 1, groups: [group, lagos] }));
+    expect(loadGroups()).toEqual([lagos]);
+  });
+
   it.each([
     ["an impossible day", "2026-02-30"],
     ["an impossible month", "2026-13-01"],

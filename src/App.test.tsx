@@ -318,6 +318,7 @@ describe("App", () => {
         paidBy: "p1",
         splitBetween: ["p1", "p2"],
         date: "2026-12-20",
+        category: "Other",
         createdAt: "2026-12-20T00:00:00.000Z",
       },
       {
@@ -327,6 +328,7 @@ describe("App", () => {
         paidBy: "p1",
         splitBetween: ["p1", "p2"],
         date: "2026-12-20",
+        category: "Other",
         createdAt: "2026-12-20T00:00:00.000Z",
       },
     ]);
