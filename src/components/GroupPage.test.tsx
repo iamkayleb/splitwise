@@ -487,7 +487,92 @@ describe("GroupPage", () => {
       fireEvent.change(screen.getByLabelText("Date"), { target: { value: "2026-12-25" } });
       fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
 
-      expect(onEditExpense).toHaveBeenCalledWith("g1", { ...taxi, date: "2026-12-25" });
+      expect(onEditExpense).toHaveBeenCalledWith("g1", {
+        ...taxi,
+        date: "2026-12-25",
+        category: "Other",
+      });
+    });
+  });
+
+  describe("expense categories", () => {
+    const taxi: Expense = {
+      id: "e1",
+      description: "Taxi",
+      amountMinor: 300000,
+      paidBy: "p1",
+      splitBetween: ["p1", "p2"],
+      date: "2026-12-22",
+      category: "Transport",
+      createdAt: "2026-12-22T09:00:00.000Z",
+    };
+
+    function addTaxi() {
+      fireEvent.change(screen.getByLabelText("Description"), { target: { value: "Taxi" } });
+      fireEvent.change(screen.getByLabelText("Amount"), { target: { value: "3000" } });
+    }
+
+    it("offers the six categories, starts on Other, and stores the one chosen", () => {
+      const onAddExpense = vi.fn();
+      renderGroupPage(group, { onAddExpense });
+
+      const select = screen.getByLabelText("Category") as HTMLSelectElement;
+      expect(Array.from(select.options, (option) => option.value)).toEqual([
+        "Food and drink",
+        "Transport",
+        "Accommodation",
+        "Groceries",
+        "Activities",
+        "Other",
+      ]);
+      expect(select.value).toBe("Other");
+
+      addTaxi();
+      fireEvent.change(select, { target: { value: "Transport" } });
+      fireEvent.click(screen.getByRole("button", { name: "Add expense" }));
+
+      expect(onAddExpense).toHaveBeenCalledWith(
+        "g1",
+        expect.objectContaining({ description: "Taxi", category: "Transport" }),
+      );
+      expect((screen.getByLabelText("Category") as HTMLSelectElement).value).toBe("Other");
+    });
+
+    it("stores Other when no category is chosen", () => {
+      const onAddExpense = vi.fn();
+      renderGroupPage(group, { onAddExpense });
+
+      addTaxi();
+      fireEvent.click(screen.getByRole("button", { name: "Add expense" }));
+
+      expect(onAddExpense).toHaveBeenCalledWith(
+        "g1",
+        expect.objectContaining({ description: "Taxi", category: "Other" }),
+      );
+    });
+
+    it("shows each expense's category on its row, and Other for one saved before categories", () => {
+      const uncategorized: Expense = { ...taxi, id: "e2", description: "Dinner" };
+      delete uncategorized.category;
+      renderGroupPage({ ...group, expenses: [taxi, uncategorized] });
+
+      const list = within(screen.getByTestId("expenses-list"));
+      expect(list.getByText("Taxi").closest("li")?.textContent).toContain("Transport");
+      expect(list.getByText("Dinner").closest("li")?.textContent).toContain("Other");
+    });
+
+    it("fills the expense's category when editing and saves the new one", () => {
+      const onEditExpense = vi.fn();
+      renderGroupPage({ ...group, expenses: [taxi] }, { onEditExpense });
+
+      fireEvent.click(screen.getByRole("button", { name: "Edit Taxi" }));
+      const select = screen.getByLabelText("Category") as HTMLSelectElement;
+      expect(select.value).toBe("Transport");
+
+      fireEvent.change(select, { target: { value: "Activities" } });
+      fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+
+      expect(onEditExpense).toHaveBeenCalledWith("g1", { ...taxi, category: "Activities" });
     });
   });
 
@@ -555,6 +640,7 @@ describe("GroupPage", () => {
         paidBy: "p2",
         splitBetween: ["p2", "p3"],
         date: "2026-12-20",
+        category: "Other",
         createdAt: "2026-12-20T00:01:00.000Z",
       });
       expect(screen.getByRole("heading", { level: 2, name: "Add expense" })).toBeTruthy();
@@ -637,6 +723,7 @@ describe("GroupPage", () => {
         paidBy: "p3",
         splitBetween: ["p1", "p3"],
         date: "2026-12-20",
+        category: "Other",
         createdAt: "2026-12-20T00:00:00.000Z",
       });
     });

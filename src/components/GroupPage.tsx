@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 
 import { computeBalances } from "../lib/balances";
+import { CATEGORIES, DEFAULT_CATEGORY, expenseCategory } from "../lib/categories";
 import { calendarDate, formatCalendarDate } from "../lib/dates";
 import {
   createExpense,
@@ -77,6 +78,7 @@ export function GroupPage({
   const [description, setDescription] = useState("");
   const [amount, setAmount] = useState("");
   const [date, setDate] = useState(() => calendarDate(new Date()));
+  const [category, setCategory] = useState<string>(DEFAULT_CATEGORY);
   const [paidBy, setPaidBy] = useState(() => group?.people[0]?.id ?? "");
   const [splitBetween, setSplitBetween] = useState<string[]>(
     () => group?.people.map((person) => person.id) ?? [],
@@ -168,6 +170,7 @@ export function GroupPage({
     setDescription("");
     setAmount("");
     setDate(calendarDate(new Date()));
+    setCategory(DEFAULT_CATEGORY);
     setPaidBy(targetGroup.people[0]?.id ?? "");
     setSplitBetween(targetGroup.people.map((person) => person.id));
     setSplitMode("equal");
@@ -184,6 +187,7 @@ export function GroupPage({
     setDescription(expense.description);
     setAmount(formatMoneyInput(expense.amountMinor));
     setDate(expenseDate(expense));
+    setCategory(expenseCategory(expense));
     setPaidBy(expense.paidBy);
     setSplitBetween(expense.splitBetween);
     setSplitMode(expense.shares ? "exact" : "equal");
@@ -214,6 +218,7 @@ export function GroupPage({
       description,
       amount,
       date,
+      category,
       paidBy,
       splitBetween,
       splitMode,
@@ -231,6 +236,8 @@ export function GroupPage({
         document.getElementById("expense-amount")?.focus();
       } else if (result.errors.date) {
         document.getElementById("expense-date")?.focus();
+      } else if (result.errors.category) {
+        document.getElementById("expense-category")?.focus();
       } else if (result.errors.exactAmounts && splitPeople[0]) {
         document.getElementById(`exact-amount-${splitPeople[0].id}`)?.focus();
       } else if (result.errors.weights && splitPeople[0]) {
@@ -587,6 +594,31 @@ export function GroupPage({
             )}
           </div>
 
+          <div className="space-y-2">
+            <label htmlFor="expense-category" className="block text-ds-sm font-semibold text-ink">
+              Category
+            </label>
+            <select
+              id="expense-category"
+              value={category}
+              onChange={(e) => setCategory(e.target.value)}
+              aria-invalid={errors.category ? true : undefined}
+              aria-describedby={errors.category ? "expense-category-error" : undefined}
+              className={inputClass}
+            >
+              {CATEGORIES.map((name) => (
+                <option key={name} value={name}>
+                  {name}
+                </option>
+              ))}
+            </select>
+            {errors.category && (
+              <p id="expense-category-error" role="alert" className="text-ds-sm text-neg">
+                {errors.category}
+              </p>
+            )}
+          </div>
+
           <fieldset className="space-y-2">
             <legend className="mb-2 text-ds-sm font-semibold text-ink">Paid by</legend>
             <div className="flex flex-wrap gap-2">
@@ -854,6 +886,8 @@ export function GroupPage({
                         <time dateTime={day} className="text-ink">
                           {formatCalendarDate(day)}
                         </time>
+                        <span aria-hidden="true"> · </span>
+                        <span className="text-ink">{expenseCategory(expense)}</span>
                         <span aria-hidden="true"> · </span>
                         Paid by <span className="text-ink">{payerName}</span>
                         <span aria-hidden="true"> · </span>

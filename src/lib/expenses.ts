@@ -1,3 +1,4 @@
+import { isCategory, type Category } from "./categories";
 import { isCalendarDate } from "./dates";
 import type { Expense, Group } from "./groups";
 import { formatMoney, parseMoney } from "./money";
@@ -11,6 +12,8 @@ export type ExpenseDraft = {
   amount: string;
   /** The day it was spent, `YYYY-MM-DD`, as the date input gives it. */
   date: string;
+  /** One of `CATEGORIES`, as the category choice gives it. */
+  category: string;
   paidBy: string;
   splitBetween: string[];
   /**
@@ -35,6 +38,7 @@ export type ExpenseDraftErrors = {
   description?: string;
   amount?: string;
   date?: string;
+  category?: string;
   paidBy?: string;
   splitBetween?: string;
   exactAmounts?: string;
@@ -124,6 +128,7 @@ type ValidatedDraft =
         splitBetween: string[];
         shares?: Record<string, number>;
         date: string;
+        category: Category;
       };
     }
   | { ok: false; errors: ExpenseDraftErrors };
@@ -158,6 +163,11 @@ function validateExpenseDraft(draft: ExpenseDraft, group: ExpenseContext): Valid
 
   if (!isCalendarDate(draft.date)) {
     errors.date = "Choose the date this was spent.";
+  }
+
+  const category = isCategory(draft.category) ? draft.category : null;
+  if (category === null) {
+    errors.category = "Choose a category from the list.";
   }
 
   const validIds = new Set(people.map((person) => person.id));
@@ -207,6 +217,7 @@ function validateExpenseDraft(draft: ExpenseDraft, group: ExpenseContext): Valid
     errors.description ||
     errors.amount ||
     errors.date ||
+    errors.category ||
     errors.paidBy ||
     errors.splitBetween ||
     errors.exactAmounts ||
@@ -224,6 +235,7 @@ function validateExpenseDraft(draft: ExpenseDraft, group: ExpenseContext): Valid
       splitBetween,
       ...(shares ? { shares } : {}),
       date: draft.date,
+      category: category!,
     },
   };
 }
