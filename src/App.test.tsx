@@ -174,8 +174,9 @@ describe("App", () => {
     fireEvent.change(screen.getByLabelText("Amount"), { target: { value: "9000" } });
     fireEvent.click(screen.getByRole("button", { name: "Add expense" }));
 
-    expect(screen.getByText("Dinner")).toBeTruthy();
-    expect(screen.getByText("₦9,000.00")).toBeTruthy();
+    const expensesList = screen.getByTestId("expenses-list");
+    expect(within(expensesList).getByText("Dinner")).toBeTruthy();
+    expect(within(expensesList).getByText("₦9,000.00")).toBeTruthy();
     expect(loadGroups()[0]?.expenses).toMatchObject([
       { description: "Dinner", amountMinor: 900000, paidBy: "p1", splitBetween: ["p1", "p2"] },
     ]);
