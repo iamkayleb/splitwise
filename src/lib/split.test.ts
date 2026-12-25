@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { Expense } from "./groups";
-import { expenseShares, splitEqually } from "./split";
+import { expenseShares, splitByWeights, splitEqually } from "./split";
 
 describe("splitEqually", () => {
   it("[AC-4] splits 900000 across 3 people into 300000 each", () => {
@@ -58,6 +58,158 @@ describe("splitEqually", () => {
     expect(() => splitEqually(-1, ["a", "b"])).toThrow(RangeError);
     expect(() => splitEqually(10.5, ["a", "b"])).toThrow(RangeError);
     expect(() => splitEqually(100, ["a", "a"])).toThrow();
+  });
+});
+
+const sum = (shares: Map<string, number>) =>
+  Array.from(shares.values()).reduce((total, part) => total + part, 0);
+
+describe("splitByWeights", () => {
+  it("[AC-4] divides 1000 by weights 1, 1, 1 into 334, 333, 333", () => {
+    const shares = splitByWeights(1000, [
+      ["a", 1],
+      ["b", 1],
+      ["c", 1],
+    ]);
+    expect(Array.from(shares.entries())).toEqual([
+      ["a", 334],
+      ["b", 333],
+      ["c", 333],
+    ]);
+  });
+
+  it("[AC-4] divides exactly in proportion when it can: 2, 1, 1 shares of 12000000", () => {
+    const shares = splitByWeights(12000000, [
+      ["ada", 2],
+      ["bayo", 1],
+      ["chi", 1],
+    ]);
+    expect(Array.from(shares.entries())).toEqual([
+      ["ada", 6000000],
+      ["bayo", 3000000],
+      ["chi", 3000000],
+    ]);
+  });
+
+  it("[AC-4] gives leftovers to the largest remainders, not to whoever comes first", () => {
+    // 100 × 1/6 = 16.67, 100 × 2/6 = 33.33, 100 × 3/6 = 50: only the first has
+    // a large remainder, so it gets the one leftover unit.
+    const shares = splitByWeights(100, [
+      ["a", 1],
+      ["b", 2],
+      ["c", 3],
+    ]);
+    expect(Array.from(shares.entries())).toEqual([
+      ["a", 17],
+      ["b", 33],
+      ["c", 50],
+    ]);
+
+    // 10 × 3/7 = 4.29, 10 × 3/7 = 4.29, 10 × 1/7 = 1.43: the last person has
+    // the largest remainder even though it comes last.
+    expect(
+      Array.from(
+        splitByWeights(10, [
+          ["a", 3],
+          ["b", 3],
+          ["c", 1],
+        ]).entries(),
+      ),
+    ).toEqual([
+      ["a", 4],
+      ["b", 4],
+      ["c", 2],
+    ]);
+  });
+
+  it("[AC-4] breaks ties between equal remainders in weights order", () => {
+    const shares = splitByWeights(2, [
+      ["c", 1],
+      ["a", 1],
+      ["b", 1],
+    ]);
+    expect(Array.from(shares.entries())).toEqual([
+      ["c", 1],
+      ["a", 1],
+      ["b", 0],
+    ]);
+  });
+
+  it("[AC-4] always sums to the amount", () => {
+    const weightSets: [string, number][][] = [
+      [["a", 1]],
+      [
+        ["a", 1],
+        ["b", 1],
+      ],
+      [
+        ["a", 2],
+        ["b", 1],
+        ["c", 1],
+      ],
+      [
+        ["a", 3333],
+        ["b", 3333],
+        ["c", 3334],
+      ],
+      [
+        ["a", 7],
+        ["b", 0],
+        ["c", 5],
+        ["d", 11],
+        ["e", 1],
+      ],
+    ];
+    for (const amount of [0, 1, 2, 7, 100, 999, 123456, 9007199254740991]) {
+      for (const weights of weightSets) {
+        expect(sum(splitByWeights(amount, weights))).toBe(amount);
+      }
+    }
+  });
+
+  it("gives nothing to a weight of zero", () => {
+    const shares = splitByWeights(1001, [
+      ["a", 1],
+      ["b", 0],
+      ["c", 1],
+    ]);
+    expect(Array.from(shares.entries())).toEqual([
+      ["a", 501],
+      ["b", 0],
+      ["c", 500],
+    ]);
+  });
+
+  it("matches splitEqually when every weight is the same", () => {
+    for (const amount of [1, 2, 1000, 99999]) {
+      const ids = ["a", "b", "c", "d"];
+      expect(
+        splitByWeights(
+          amount,
+          ids.map((id) => [id, 5]),
+        ),
+      ).toEqual(splitEqually(amount, ids));
+    }
+  });
+
+  it("throws on no people, a bad amount, bad weights, a zero total, or duplicate ids", () => {
+    expect(() => splitByWeights(1000, [])).toThrow();
+    expect(() => splitByWeights(-1, [["a", 1]])).toThrow(RangeError);
+    expect(() => splitByWeights(10.5, [["a", 1]])).toThrow(RangeError);
+    expect(() => splitByWeights(100, [["a", -1]])).toThrow(RangeError);
+    expect(() => splitByWeights(100, [["a", 1.5]])).toThrow(RangeError);
+    expect(() =>
+      splitByWeights(100, [
+        ["a", 0],
+        ["b", 0],
+      ]),
+    ).toThrow(RangeError);
+    expect(() =>
+      splitByWeights(100, [
+        ["a", 1],
+        ["a", 1],
+      ]),
+    ).toThrow();
   });
 });
 
