@@ -219,6 +219,7 @@ export function GroupPage({
       amount,
       date,
       category,
+      note: "",
       paidBy,
       splitBetween,
       splitMode,

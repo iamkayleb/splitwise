@@ -1,6 +1,6 @@
 import { isCategory, type Category } from "./categories";
 import { isCalendarDate } from "./dates";
-import type { Expense, Group } from "./groups";
+import { NOTE_MAX_LENGTH, type Expense, type Group } from "./groups";
 import { formatMoney, parseMoney } from "./money";
 import { splitByWeights } from "./split";
 
@@ -14,6 +14,8 @@ export type ExpenseDraft = {
   date: string;
   /** One of `CATEGORIES`, as the category choice gives it. */
   category: string;
+  /** Free text, as typed; may be empty. */
+  note: string;
   paidBy: string;
   splitBetween: string[];
   /**
@@ -39,6 +41,7 @@ export type ExpenseDraftErrors = {
   amount?: string;
   date?: string;
   category?: string;
+  note?: string;
   paidBy?: string;
   splitBetween?: string;
   exactAmounts?: string;
@@ -129,6 +132,7 @@ type ValidatedDraft =
         shares?: Record<string, number>;
         date: string;
         category: Category;
+        note?: string;
       };
     }
   | { ok: false; errors: ExpenseDraftErrors };
@@ -146,6 +150,9 @@ type ValidatedDraft =
  * In "shares" mode every ticked person needs a whole number of shares, at least
  * one in total; in "percent" mode their percentages must add up to 100. Either
  * way the amount is divided by `splitBetween` and stored as `shares`.
+ *
+ * The note is trimmed and left out altogether when nothing is left, so an
+ * expense never carries an empty one.
  */
 function validateExpenseDraft(draft: ExpenseDraft, group: ExpenseContext): ValidatedDraft {
   const { people, currency } = group;
@@ -168,6 +175,11 @@ function validateExpenseDraft(draft: ExpenseDraft, group: ExpenseContext): Valid
   const category = isCategory(draft.category) ? draft.category : null;
   if (category === null) {
     errors.category = "Choose a category from the list.";
+  }
+
+  const note = draft.note.trim();
+  if (note.length > NOTE_MAX_LENGTH) {
+    errors.note = `Keep the note to ${NOTE_MAX_LENGTH} characters.`;
   }
 
   const validIds = new Set(people.map((person) => person.id));
@@ -218,6 +230,7 @@ function validateExpenseDraft(draft: ExpenseDraft, group: ExpenseContext): Valid
     errors.amount ||
     errors.date ||
     errors.category ||
+    errors.note ||
     errors.paidBy ||
     errors.splitBetween ||
     errors.exactAmounts ||
@@ -236,6 +249,7 @@ function validateExpenseDraft(draft: ExpenseDraft, group: ExpenseContext): Valid
       ...(shares ? { shares } : {}),
       date: draft.date,
       category: category!,
+      ...(note ? { note } : {}),
     },
   };
 }
@@ -268,7 +282,8 @@ export function createExpense(
 /**
  * Checks an expense draft against the group's people and returns an updated Expense
  * preserving `existing.id` and `existing.createdAt`. Switching an exact or
- * weighted split back to "equal" drops its `shares`.
+ * weighted split back to "equal" drops its `shares`, and clearing the note
+ * drops `note`.
  */
 export function updateExpense(
   draft: ExpenseDraft,
