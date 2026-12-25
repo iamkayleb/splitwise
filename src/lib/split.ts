@@ -1,3 +1,5 @@
+import type { Expense } from "./groups";
+
 /**
  * Splits an integer minor-unit amount equally across `personIds`.
  *
@@ -26,4 +28,14 @@ export function splitEqually(amountMinor: number, personIds: string[]): Map<stri
   }
 
   return shares;
+}
+
+/**
+ * What each person an expense was for owes towards it, in minor units: the
+ * stored `shares` when the parts were entered exactly, otherwise an equal split
+ * from `splitEqually`. Either way the shares add up to `amountMinor`.
+ */
+export function expenseShares(expense: Expense): Map<string, number> {
+  if (expense.shares) return new Map(Object.entries(expense.shares));
+  return splitEqually(expense.amountMinor, expense.splitBetween);
 }

@@ -125,6 +125,59 @@ describe("storage", () => {
     expect(loadGroups()).toEqual([lagos, flat]);
   });
 
+  it("loads an expense saved without shares, as every earlier one was, unchanged", () => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ version: 1, groups: [lagos] }));
+    const [group] = loadGroups();
+    expect(group?.expenses).toEqual(lagos.expenses);
+    expect("shares" in (group?.expenses[0] ?? {})).toBe(false);
+  });
+
+  it("loads an expense with valid shares back equal", () => {
+    const exact: Group = {
+      ...flat,
+      expenses: [
+        {
+          id: "e3",
+          description: "Dinner",
+          amountMinor: 900000,
+          paidBy: "p4",
+          splitBetween: ["p4", "p5"],
+          shares: { p4: 900000, p5: 0 },
+          createdAt: "2026-12-20T00:00:00.000Z",
+        },
+      ],
+    };
+    saveGroups([exact]);
+    expect(loadGroups()).toEqual([exact]);
+  });
+
+  it.each([
+    ["not an object", [600000, 300000]],
+    ["a part that does not add up", { p4: 600000, p5: 200000 }],
+    ["a missing person", { p4: 900000 }],
+    ["someone not in the split", { p4: 600000, p5: 300000, p1: 0 }],
+    ["a negative part", { p4: 1000000, p5: -100000 }],
+    ["a fractional part", { p4: 600000.5, p5: 299999.5 }],
+    ["a part stored as text", { p4: "600000", p5: 300000 }],
+  ])("drops a stored group whose expense has shares with %s", (_, shares) => {
+    const group = {
+      ...flat,
+      expenses: [
+        {
+          id: "e3",
+          description: "Dinner",
+          amountMinor: 900000,
+          paidBy: "p4",
+          splitBetween: ["p4", "p5"],
+          shares,
+          createdAt: "2026-12-20T00:00:00.000Z",
+        },
+      ],
+    };
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ version: 1, groups: [group, lagos] }));
+    expect(loadGroups()).toEqual([lagos]);
+  });
+
   it("loads as an empty list when the browser refuses to read storage", () => {
     vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
       throw new Error("SecurityError");

@@ -18,7 +18,7 @@ async function createLagosTripWithDinner(page: Page) {
   await expect(page.getByRole("heading", { level: 1, name: "Lagos trip" })).toBeVisible();
 
   await page.getByLabel("Description").fill("Dinner");
-  await page.getByLabel("Amount").fill("9000");
+  await page.getByLabel("Amount", { exact: true }).fill("9000");
 
   const paidBy = page.getByRole("group", { name: "Paid by" });
   await paidBy.locator("label", { hasText: "Ada" }).click();
@@ -41,7 +41,7 @@ test('[AC-1] a person edits "Dinner" from 9000 to 12000 and sees it updated with
   await page.getByRole("button", { name: "Edit Dinner" }).click();
   await expect(page.getByRole("heading", { level: 2, name: "Edit expense" })).toBeVisible();
   await expect(page.getByLabel("Description")).toHaveValue("Dinner");
-  await expect(page.getByLabel("Amount")).toHaveValue("9000.00");
+  await expect(page.getByLabel("Amount", { exact: true })).toHaveValue("9000.00");
   await expect(
     page.getByRole("group", { name: "Paid by" }).getByRole("radio", { name: "Ada" }),
   ).toBeChecked();
@@ -51,7 +51,7 @@ test('[AC-1] a person edits "Dinner" from 9000 to 12000 and sees it updated with
   }
   await expect(page.getByRole("button", { name: "Cancel" })).toBeVisible();
 
-  await page.getByLabel("Amount").fill("12000");
+  await page.getByLabel("Amount", { exact: true }).fill("12000");
   await page.getByRole("button", { name: "Save changes" }).click();
 
   const expenses = page.getByTestId("expenses-list");
@@ -77,7 +77,7 @@ test('[AC-2] after editing "Dinner" to 12000, reloading still shows "₦12,000.0
   await createLagosTripWithDinner(page);
 
   await page.getByRole("button", { name: "Edit Dinner" }).click();
-  await page.getByLabel("Amount").fill("12000");
+  await page.getByLabel("Amount", { exact: true }).fill("12000");
   await page.getByRole("button", { name: "Save changes" }).click();
   await expect(page.getByTestId("expenses-list").getByText("₦12,000.00")).toBeVisible();
 

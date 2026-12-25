@@ -23,7 +23,7 @@ async function createLagosTripWithDinner(page: Page) {
   await createGroup(page, "Lagos trip", ["Ada", "Bayo", "Chi"]);
 
   await page.getByLabel("Description").fill("Dinner");
-  await page.getByLabel("Amount").fill("9000");
+  await page.getByLabel("Amount", { exact: true }).fill("9000");
   const paidBy = page.getByRole("group", { name: "Paid by" });
   await paidBy.locator("label", { hasText: "Ada" }).click();
   await expect(paidBy.getByRole("radio", { name: "Ada" })).toBeChecked();

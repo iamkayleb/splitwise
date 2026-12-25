@@ -17,7 +17,7 @@ async function createLagosTripWithDinner(page: Page) {
   await expect(page.getByRole("heading", { level: 1, name: "Lagos trip" })).toBeVisible();
 
   await page.getByLabel("Description").fill("Dinner");
-  await page.getByLabel("Amount").fill("9000");
+  await page.getByLabel("Amount", { exact: true }).fill("9000");
   const paidBy = page.getByRole("group", { name: "Paid by" });
   await paidBy.locator("label", { hasText: "Ada" }).click();
   await expect(paidBy.getByRole("radio", { name: "Ada" })).toBeChecked();
@@ -72,7 +72,7 @@ test('[AC-2] after Chi joins, "Taxi" ₦3,000 paid by Chi split between all thre
   await addChiInSettings(page);
 
   await page.getByLabel("Description").fill("Taxi");
-  await page.getByLabel("Amount").fill("3000");
+  await page.getByLabel("Amount", { exact: true }).fill("3000");
   const paidBy = page.getByRole("group", { name: "Paid by" });
   await paidBy.locator("label", { hasText: "Chi" }).click();
   await expect(paidBy.getByRole("radio", { name: "Chi" })).toBeChecked();

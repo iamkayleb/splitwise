@@ -28,6 +28,28 @@ function isPerson(value: unknown): value is Person {
   return isRecord(value) && typeof value.id === "string" && typeof value.name === "string";
 }
 
+/**
+ * An exact split's parts: one non-negative whole number of minor units for each
+ * person in `splitBetween` and nobody else, adding up to the amount. Anything
+ * else would make the balances stop summing to zero.
+ */
+function isShares(value: unknown, splitBetween: string[], amountMinor: number): boolean {
+  if (!isRecord(value)) return false;
+  const keys = Object.keys(value);
+  if (
+    keys.length !== splitBetween.length ||
+    !splitBetween.every((id) => Object.hasOwn(value, id))
+  ) {
+    return false;
+  }
+  let total = 0;
+  for (const part of Object.values(value)) {
+    if (typeof part !== "number" || !Number.isSafeInteger(part) || part < 0) return false;
+    total += part;
+  }
+  return total === amountMinor;
+}
+
 function isExpense(value: unknown): value is Expense {
   return (
     isRecord(value) &&
@@ -40,6 +62,8 @@ function isExpense(value: unknown): value is Expense {
     Array.isArray(value.splitBetween) &&
     value.splitBetween.length > 0 &&
     value.splitBetween.every((id) => typeof id === "string") &&
+    (value.shares === undefined ||
+      isShares(value.shares, value.splitBetween as string[], value.amountMinor)) &&
     typeof value.createdAt === "string"
   );
 }

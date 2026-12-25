@@ -3,13 +3,20 @@ import { describe, expect, it } from "vitest";
 import { computeBalances } from "./balances";
 import type { Expense, Group } from "./groups";
 
-function expense(id: string, amountMinor: number, paidBy: string, splitBetween: string[]): Expense {
+function expense(
+  id: string,
+  amountMinor: number,
+  paidBy: string,
+  splitBetween: string[],
+  shares?: Record<string, number>,
+): Expense {
   return {
     id,
     description: id,
     amountMinor,
     paidBy,
     splitBetween,
+    ...(shares ? { shares } : {}),
     createdAt: "2026-12-20T00:00:00.000Z",
   };
 }
@@ -104,6 +111,49 @@ describe("computeBalances", () => {
     const balances = computeBalances(lagosTrip([expense("e1", 900, "ada", ["ada", "gone"])]));
     expect(balances.get("ada")).toBe(450);
     expect(balances.get("gone")).toBe(-450);
+    expect(sum(balances)).toBe(0);
+  });
+
+  it("[AC-4] debits each person exactly their share when the expense has shares", () => {
+    const balances = computeBalances(
+      lagosTrip([expense("dinner", 900000, "ada", ["ada", "bayo"], { ada: 600000, bayo: 300000 })]),
+    );
+    expect(Array.from(balances.entries())).toEqual([
+      ["ada", 300000],
+      ["bayo", -300000],
+      ["chi", 0],
+    ]);
+    expect(sum(balances)).toBe(0);
+  });
+
+  it("[AC-4] still splits an expense without shares equally", () => {
+    const balances = computeBalances(
+      lagosTrip([expense("dinner", 900000, "ada", ["ada", "bayo"])]),
+    );
+    expect(Array.from(balances.entries())).toEqual([
+      ["ada", 450000],
+      ["bayo", -450000],
+      ["chi", 0],
+    ]);
+    expect(sum(balances)).toBe(0);
+  });
+
+  it("[AC-4] sums to 0 when expenses with and without shares are mixed", () => {
+    const balances = computeBalances(
+      lagosTrip([
+        expense("dinner", 900000, "ada", ["ada", "bayo"], { ada: 600000, bayo: 300000 }),
+        expense("taxi", 1000, "chi", ["ada", "bayo", "chi"]),
+        expense("hotel", 1234567, "bayo", ["ada", "chi"], { ada: 1, chi: 1234566 }),
+      ]),
+    );
+    expect(Array.from(balances.entries())).toEqual([
+      // Ada: paid 900000, owes 600000 + 334 (taxi leftover) + 1.
+      ["ada", 299665],
+      // Bayo: paid 1234567, owes 300000 + 333.
+      ["bayo", 934234],
+      // Chi: paid 1000, owes 333 + 1234566.
+      ["chi", -1233899],
+    ]);
     expect(sum(balances)).toBe(0);
   });
 });

@@ -195,6 +195,43 @@ describe("GroupPage", () => {
     expect((screen.getByLabelText("Amount") as HTMLInputElement).value).toBe("");
   });
 
+  it("shows what is left to assign as exact parts are typed, then saves them as shares", () => {
+    const onAddExpense = vi.fn<(groupId: string, expense: Expense) => void>();
+    renderGroupPage(group, { onAddExpense });
+
+    fireEvent.change(screen.getByLabelText("Description"), { target: { value: "Dinner" } });
+    fireEvent.click(within(screen.getByRole("group", { name: "For whom" })).getByLabelText("Chi"));
+    fireEvent.click(
+      within(screen.getByRole("group", { name: "How to split" })).getByLabelText("Exact amounts"),
+    );
+    const parts = screen.getByRole("group", { name: "Each person's part" });
+    expect(within(parts).queryByLabelText("Chi")).toBeNull();
+    expect(within(parts).getByText(/left to assign/i).textContent).toBe(
+      "Enter the amount above to see what is left to assign.",
+    );
+
+    fireEvent.change(screen.getByLabelText("Amount"), { target: { value: "9000" } });
+    expect(within(parts).getByText(/left to assign/i).textContent).toBe(
+      "Left to assign: ₦9,000.00",
+    );
+    fireEvent.change(within(parts).getByLabelText("Ada"), { target: { value: "6000" } });
+    fireEvent.change(within(parts).getByLabelText("Bayo"), { target: { value: "4000" } });
+    expect(within(parts).getByText(/assigned/).textContent).toBe(
+      "₦1,000.00 more than the amount is assigned. Lower someone's part.",
+    );
+    fireEvent.change(within(parts).getByLabelText("Bayo"), { target: { value: "3000" } });
+    expect(within(parts).getByText(/left to assign/i).textContent).toBe("Left to assign: ₦0.00");
+
+    fireEvent.click(screen.getByRole("button", { name: "Add expense" }));
+    expect(onAddExpense).toHaveBeenCalledTimes(1);
+    expect(onAddExpense.mock.calls[0]![1]).toMatchObject({
+      amountMinor: 900000,
+      splitBetween: ["p1", "p2"],
+      shares: { p1: 600000, p2: 300000 },
+    });
+    expect(screen.queryByRole("group", { name: "Each person's part" })).toBeNull();
+  });
+
   it("shows each expense with description, formatted amount, and payer", () => {
     const withExpenses: Group = {
       ...group,

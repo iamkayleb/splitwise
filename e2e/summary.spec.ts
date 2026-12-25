@@ -23,7 +23,7 @@ async function createAndOpenLagosTrip(page: Page) {
 
 async function addDinnerPaidByAdaForAll(page: Page) {
   await page.getByLabel("Description").fill("Dinner");
-  await page.getByLabel("Amount").fill("9000");
+  await page.getByLabel("Amount", { exact: true }).fill("9000");
 
   const paidByGroup = page.getByRole("group", { name: "Paid by" });
   await paidByGroup.locator("label", { hasText: "Ada" }).click();
