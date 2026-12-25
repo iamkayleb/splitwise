@@ -3,6 +3,9 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { computeBalances } from "../lib/balances";
 import {
   createExpense,
+  formatPercentage,
+  parsePercentage,
+  parseShares,
   updateExpense,
   type ExpenseDraftErrors,
   type SplitMode,
@@ -76,6 +79,8 @@ export function GroupPage({
   const [splitMode, setSplitMode] = useState<SplitMode>("equal");
   // Person id → the part typed for them under "Exact amounts".
   const [exactAmounts, setExactAmounts] = useState<Record<string, string>>({});
+  // Person id → the shares or percentage typed for them under "By shares" or "By percent".
+  const [weights, setWeights] = useState<Record<string, string>>({});
   const [editingExpense, setEditingExpense] = useState<Expense | null>(null);
   const [errors, setErrors] = useState<ExpenseDraftErrors>({});
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -117,6 +122,11 @@ export function GroupPage({
     (total, person) => total + (parseMoney(exactAmounts[person.id] ?? "") ?? 0),
     0,
   );
+  const weighted = splitMode === "shares" || splitMode === "percent";
+  const weightsTotal = splitPeople.reduce((total, person) => {
+    const typed = weights[person.id] ?? "";
+    return total + ((splitMode === "shares" ? parseShares(typed) : parsePercentage(typed)) ?? 0);
+  }, 0);
 
   async function copySummary() {
     if (!group) return;
@@ -142,6 +152,10 @@ export function GroupPage({
     setExactAmounts((current) => ({ ...current, [personId]: value }));
   }
 
+  function setWeight(personId: string, value: string) {
+    setWeights((current) => ({ ...current, [personId]: value }));
+  }
+
   function resetForm(targetGroup: Group) {
     setEditingExpense(null);
     setDescription("");
@@ -150,6 +164,7 @@ export function GroupPage({
     setSplitBetween(targetGroup.people.map((person) => person.id));
     setSplitMode("equal");
     setExactAmounts({});
+    setWeights({});
     setErrors({});
     setSaveError(null);
   }
@@ -168,6 +183,7 @@ export function GroupPage({
         Object.entries(expense.shares ?? {}).map(([id, part]) => [id, formatMoneyInput(part)]),
       ),
     );
+    setWeights({});
     setErrors({});
     setSaveError(null);
     focusAfterRender.current = "expense-description";
@@ -185,7 +201,7 @@ export function GroupPage({
     if (!group) return;
     setSaveError(null);
 
-    const draft = { description, amount, paidBy, splitBetween, splitMode, exactAmounts };
+    const draft = { description, amount, paidBy, splitBetween, splitMode, exactAmounts, weights };
     const result = editingExpense
       ? updateExpense(draft, editingExpense, group)
       : createExpense(draft, group, newId);
@@ -197,6 +213,8 @@ export function GroupPage({
         document.getElementById("expense-amount")?.focus();
       } else if (result.errors.exactAmounts && splitPeople[0]) {
         document.getElementById(`exact-amount-${splitPeople[0].id}`)?.focus();
+      } else if (result.errors.weights && splitPeople[0]) {
+        document.getElementById(`weight-${splitPeople[0].id}`)?.focus();
       }
       return;
     }
@@ -542,6 +560,8 @@ export function GroupPage({
                 [
                   ["equal", "Equally"],
                   ["exact", "Exact amounts"],
+                  ["shares", "By shares"],
+                  ["percent", "By percent"],
                 ] as const
               ).map(([mode, label]) => (
                 <label key={mode} className="block">
@@ -615,6 +635,66 @@ export function GroupPage({
               {errors.exactAmounts && (
                 <p id="exact-amounts-error" role="alert" className="text-ds-sm text-neg">
                   {errors.exactAmounts}
+                </p>
+              )}
+            </fieldset>
+          )}
+
+          {weighted && (
+            <fieldset className="space-y-3">
+              <legend className="mb-2 text-ds-sm font-semibold text-ink">
+                {splitMode === "shares" ? "Each person's shares" : "Each person's percentage"}
+              </legend>
+              {splitPeople.length === 0 ? (
+                <p className="text-ds-sm text-muted">
+                  {splitMode === "shares"
+                    ? "Tick at least one person under For whom to give them shares."
+                    : "Tick at least one person under For whom to give them a percentage."}
+                </p>
+              ) : (
+                splitPeople.map((person) => (
+                  <div key={person.id} className="flex items-center gap-3">
+                    <label
+                      htmlFor={`weight-${person.id}`}
+                      className="min-w-0 flex-1 break-words text-ds-base text-ink"
+                    >
+                      {person.name}
+                    </label>
+                    <div className="relative w-28 shrink-0">
+                      <input
+                        id={`weight-${person.id}`}
+                        type="text"
+                        inputMode={splitMode === "shares" ? "numeric" : "decimal"}
+                        autoComplete="off"
+                        placeholder="0"
+                        value={weights[person.id] ?? ""}
+                        onChange={(e) => setWeight(person.id, e.target.value)}
+                        aria-invalid={errors.weights ? true : undefined}
+                        aria-describedby={errors.weights ? "weights-error" : "weights-total"}
+                        className={`${inputClass} ${splitMode === "percent" ? "pr-8" : ""}`}
+                      />
+                      {splitMode === "percent" && (
+                        <span
+                          aria-hidden="true"
+                          className="pointer-events-none absolute inset-y-0 right-3 flex items-center text-base text-muted"
+                        >
+                          %
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                ))
+              )}
+              {splitPeople.length > 0 && (
+                <p id="weights-total" className="text-ds-sm text-muted">
+                  {splitMode === "shares"
+                    ? `${weightsTotal} ${weightsTotal === 1 ? "share" : "shares"} in total`
+                    : `Total: ${formatPercentage(weightsTotal)}% of 100%`}
+                </p>
+              )}
+              {errors.weights && (
+                <p id="weights-error" role="alert" className="text-ds-sm text-neg">
+                  {errors.weights}
                 </p>
               )}
             </fieldset>

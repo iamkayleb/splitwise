@@ -232,6 +232,53 @@ describe("GroupPage", () => {
     expect(screen.queryByRole("group", { name: "Each person's part" })).toBeNull();
   });
 
+  it("totals the shares as they are typed, then saves the divided amount as shares", () => {
+    const onAddExpense = vi.fn<(groupId: string, expense: Expense) => void>();
+    renderGroupPage(group, { onAddExpense });
+
+    fireEvent.change(screen.getByLabelText("Description"), { target: { value: "Rent" } });
+    fireEvent.change(screen.getByLabelText("Amount"), { target: { value: "120000" } });
+    fireEvent.click(
+      within(screen.getByRole("group", { name: "How to split" })).getByLabelText("By shares"),
+    );
+    const shares = screen.getByRole("group", { name: "Each person's shares" });
+    expect(within(shares).getByText(/in total/).textContent).toBe("0 shares in total");
+    fireEvent.change(within(shares).getByLabelText("Ada"), { target: { value: "2" } });
+    fireEvent.change(within(shares).getByLabelText("Bayo"), { target: { value: "1" } });
+    fireEvent.change(within(shares).getByLabelText("Chi"), { target: { value: "1" } });
+    expect(within(shares).getByText(/in total/).textContent).toBe("4 shares in total");
+
+    fireEvent.click(screen.getByRole("button", { name: "Add expense" }));
+    expect(onAddExpense).toHaveBeenCalledTimes(1);
+    expect(onAddExpense.mock.calls[0]![1]).toMatchObject({
+      amountMinor: 12000000,
+      splitBetween: ["p1", "p2", "p3"],
+      shares: { p1: 6000000, p2: 3000000, p3: 3000000 },
+    });
+    expect(screen.queryByRole("group", { name: "Each person's shares" })).toBeNull();
+  });
+
+  it("refuses percentages that do not add up to 100 and moves focus to the first one", () => {
+    const onAddExpense = vi.fn<(groupId: string, expense: Expense) => void>();
+    renderGroupPage(group, { onAddExpense });
+
+    fireEvent.change(screen.getByLabelText("Description"), { target: { value: "Fuel" } });
+    fireEvent.change(screen.getByLabelText("Amount"), { target: { value: "10000" } });
+    fireEvent.click(
+      within(screen.getByRole("group", { name: "How to split" })).getByLabelText("By percent"),
+    );
+    const percentages = screen.getByRole("group", { name: "Each person's percentage" });
+    fireEvent.change(within(percentages).getByLabelText("Ada"), { target: { value: "50" } });
+    fireEvent.change(within(percentages).getByLabelText("Bayo"), { target: { value: "25" } });
+    fireEvent.change(within(percentages).getByLabelText("Chi"), { target: { value: "15" } });
+    expect(within(percentages).getByText(/^Total/).textContent).toBe("Total: 90% of 100%");
+
+    fireEvent.click(screen.getByRole("button", { name: "Add expense" }));
+    expect(onAddExpense).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert").textContent).toBe("The percentages add up to 90%, not 100%.");
+    expect(document.activeElement).toBe(within(percentages).getByLabelText("Ada"));
+  });
+
   it("shows each expense with description, formatted amount, and payer", () => {
     const withExpenses: Group = {
       ...group,
