@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import { splitEqually } from "./split";
+import type { Expense } from "./groups";
+import { expenseShares, splitEqually } from "./split";
 
 describe("splitEqually", () => {
   it("[AC-4] splits 900000 across 3 people into 300000 each", () => {
@@ -57,5 +58,28 @@ describe("splitEqually", () => {
     expect(() => splitEqually(-1, ["a", "b"])).toThrow(RangeError);
     expect(() => splitEqually(10.5, ["a", "b"])).toThrow(RangeError);
     expect(() => splitEqually(100, ["a", "a"])).toThrow();
+  });
+});
+
+describe("expenseShares", () => {
+  const dinner: Expense = {
+    id: "e1",
+    description: "Dinner",
+    amountMinor: 900000,
+    paidBy: "ada",
+    splitBetween: ["ada", "bayo"],
+    createdAt: "2026-12-20T00:00:00.000Z",
+  };
+
+  it("gives the stored shares when the expense has them", () => {
+    const shares = expenseShares({ ...dinner, shares: { ada: 600000, bayo: 300000 } });
+    expect(Array.from(shares.entries())).toEqual([
+      ["ada", 600000],
+      ["bayo", 300000],
+    ]);
+  });
+
+  it("splits equally when the expense has no shares", () => {
+    expect(expenseShares(dinner)).toEqual(splitEqually(900000, ["ada", "bayo"]));
   });
 });

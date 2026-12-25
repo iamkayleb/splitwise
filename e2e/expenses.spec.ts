@@ -20,7 +20,7 @@ async function createAndOpenLagosTrip(page: Page) {
 
 async function addDinnerExpense(page: Page) {
   await page.getByLabel("Description").fill("Dinner");
-  await page.getByLabel("Amount").fill("9000");
+  await page.getByLabel("Amount", { exact: true }).fill("9000");
 
   const paidBy = page.getByRole("group", { name: "Paid by" });
   await paidBy.locator("label", { hasText: "Ada" }).click();
@@ -73,7 +73,7 @@ test.describe("[AC-3] adding an expense is refused, saying what to fix, and noth
   test("[AC-3] when the description is blank", async ({ page }) => {
     await createAndOpenLagosTrip(page);
     await page.getByLabel("Description").fill("   ");
-    await page.getByLabel("Amount").fill("9000");
+    await page.getByLabel("Amount", { exact: true }).fill("9000");
     await page.getByRole("button", { name: "Add expense" }).click();
 
     await expect(page.getByRole("alert")).toHaveText(/what the expense was for/i);
@@ -86,7 +86,7 @@ test.describe("[AC-3] adding an expense is refused, saying what to fix, and noth
     test(`[AC-3] when the amount is invalid (${JSON.stringify(amount)})`, async ({ page }) => {
       await createAndOpenLagosTrip(page);
       await page.getByLabel("Description").fill("Dinner");
-      await page.getByLabel("Amount").fill(amount);
+      await page.getByLabel("Amount", { exact: true }).fill(amount);
       await page.getByRole("button", { name: "Add expense" }).click();
 
       await expect(page.getByRole("alert")).toHaveText(/positive amount/i);
@@ -99,7 +99,7 @@ test.describe("[AC-3] adding an expense is refused, saying what to fix, and noth
   test('[AC-3] when nobody is selected under "for whom"', async ({ page }) => {
     await createAndOpenLagosTrip(page);
     await page.getByLabel("Description").fill("Dinner");
-    await page.getByLabel("Amount").fill("9000");
+    await page.getByLabel("Amount", { exact: true }).fill("9000");
 
     const forWhom = page.getByRole("group", { name: "For whom" });
     for (const name of ["Ada", "Bayo", "Chi"]) {

@@ -25,12 +25,12 @@ test('[AC-1] home row shows total spent and "2 expenses" after adding Dinner and
   await expect(page.getByRole("heading", { level: 1, name: "Lagos trip" })).toBeVisible();
 
   await page.getByLabel("Description").fill("Dinner");
-  await page.getByLabel("Amount").fill("9000");
+  await page.getByLabel("Amount", { exact: true }).fill("9000");
   await page.getByRole("button", { name: "Add expense" }).click();
   await expect(page.getByTestId("expenses-list").getByText("Dinner")).toBeVisible();
 
   await page.getByLabel("Description").fill("Taxi");
-  await page.getByLabel("Amount").fill("3000");
+  await page.getByLabel("Amount", { exact: true }).fill("3000");
   await page.getByRole("button", { name: "Add expense" }).click();
   await expect(page.getByTestId("expenses-list").getByText("Taxi")).toBeVisible();
 

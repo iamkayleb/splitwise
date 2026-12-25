@@ -1,10 +1,15 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 
 import { computeBalances } from "../lib/balances";
-import { createExpense, updateExpense, type ExpenseDraftErrors } from "../lib/expenses";
+import {
+  createExpense,
+  updateExpense,
+  type ExpenseDraftErrors,
+  type SplitMode,
+} from "../lib/expenses";
 import { peopleCount, type Expense, type Group } from "../lib/groups";
 import { newId } from "../lib/id";
-import { currencySymbol, formatMoney, formatMoneyInput } from "../lib/money";
+import { currencySymbol, formatMoney, formatMoneyInput, parseMoney } from "../lib/money";
 import { settleUp } from "../lib/settle";
 import { groupSummary } from "../lib/summary";
 import { GroupNotFound } from "./GroupNotFound";
@@ -68,6 +73,9 @@ export function GroupPage({
   const [splitBetween, setSplitBetween] = useState<string[]>(
     () => group?.people.map((person) => person.id) ?? [],
   );
+  const [splitMode, setSplitMode] = useState<SplitMode>("equal");
+  // Person id → the part typed for them under "Exact amounts".
+  const [exactAmounts, setExactAmounts] = useState<Record<string, string>>({});
   const [editingExpense, setEditingExpense] = useState<Expense | null>(null);
   const [errors, setErrors] = useState<ExpenseDraftErrors>({});
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -102,6 +110,14 @@ export function GroupPage({
 
   const summary = groupSummary(group);
 
+  // Ticked people in the group's order, which is the order their parts are listed in.
+  const splitPeople = group.people.filter((person) => splitBetween.includes(person.id));
+  const amountMinor = parseMoney(amount);
+  const assignedMinor = splitPeople.reduce(
+    (total, person) => total + (parseMoney(exactAmounts[person.id] ?? "") ?? 0),
+    0,
+  );
+
   async function copySummary() {
     if (!group) return;
     const text = groupSummary(group);
@@ -122,12 +138,18 @@ export function GroupPage({
     );
   }
 
+  function setExactAmount(personId: string, value: string) {
+    setExactAmounts((current) => ({ ...current, [personId]: value }));
+  }
+
   function resetForm(targetGroup: Group) {
     setEditingExpense(null);
     setDescription("");
     setAmount("");
     setPaidBy(targetGroup.people[0]?.id ?? "");
     setSplitBetween(targetGroup.people.map((person) => person.id));
+    setSplitMode("equal");
+    setExactAmounts({});
     setErrors({});
     setSaveError(null);
   }
@@ -140,6 +162,12 @@ export function GroupPage({
     setAmount(formatMoneyInput(expense.amountMinor));
     setPaidBy(expense.paidBy);
     setSplitBetween(expense.splitBetween);
+    setSplitMode(expense.shares ? "exact" : "equal");
+    setExactAmounts(
+      Object.fromEntries(
+        Object.entries(expense.shares ?? {}).map(([id, part]) => [id, formatMoneyInput(part)]),
+      ),
+    );
     setErrors({});
     setSaveError(null);
     focusAfterRender.current = "expense-description";
@@ -157,16 +185,18 @@ export function GroupPage({
     if (!group) return;
     setSaveError(null);
 
-    const draft = { description, amount, paidBy, splitBetween };
+    const draft = { description, amount, paidBy, splitBetween, splitMode, exactAmounts };
     const result = editingExpense
-      ? updateExpense(draft, editingExpense, group.people)
-      : createExpense(draft, group.people, newId);
+      ? updateExpense(draft, editingExpense, group)
+      : createExpense(draft, group, newId);
     if (!result.ok) {
       setErrors(result.errors);
       if (result.errors.description) {
         document.getElementById("expense-description")?.focus();
       } else if (result.errors.amount) {
         document.getElementById("expense-amount")?.focus();
+      } else if (result.errors.exactAmounts && splitPeople[0]) {
+        document.getElementById(`exact-amount-${splitPeople[0].id}`)?.focus();
       }
       return;
     }
@@ -504,6 +534,91 @@ export function GroupPage({
               </p>
             )}
           </fieldset>
+
+          <fieldset className="space-y-2">
+            <legend className="mb-2 text-ds-sm font-semibold text-ink">How to split</legend>
+            <div className="flex flex-wrap gap-2">
+              {(
+                [
+                  ["equal", "Equally"],
+                  ["exact", "Exact amounts"],
+                ] as const
+              ).map(([mode, label]) => (
+                <label key={mode} className="block">
+                  <input
+                    type="radio"
+                    name="splitMode"
+                    value={mode}
+                    checked={splitMode === mode}
+                    onChange={() => setSplitMode(mode)}
+                    className="peer sr-only"
+                  />
+                  <span className={pillClass}>{label}</span>
+                </label>
+              ))}
+            </div>
+          </fieldset>
+
+          {splitMode === "exact" && (
+            <fieldset className="space-y-3">
+              <legend className="mb-2 text-ds-sm font-semibold text-ink">
+                Each person&apos;s part
+              </legend>
+              {splitPeople.length === 0 ? (
+                <p className="text-ds-sm text-muted">
+                  Tick at least one person under For whom to enter their part.
+                </p>
+              ) : (
+                splitPeople.map((person) => (
+                  <div key={person.id} className="flex items-center gap-3">
+                    <label
+                      htmlFor={`exact-amount-${person.id}`}
+                      className="min-w-0 flex-1 break-words text-ds-base text-ink"
+                    >
+                      {person.name}
+                    </label>
+                    <div className="relative w-40 shrink-0">
+                      <span
+                        aria-hidden="true"
+                        className="pointer-events-none absolute inset-y-0 left-3 flex items-center text-base text-muted"
+                      >
+                        {currencySymbol(group.currency)}
+                      </span>
+                      <input
+                        id={`exact-amount-${person.id}`}
+                        type="text"
+                        inputMode="decimal"
+                        autoComplete="off"
+                        placeholder="0.00"
+                        value={exactAmounts[person.id] ?? ""}
+                        onChange={(e) => setExactAmount(person.id, e.target.value)}
+                        aria-invalid={errors.exactAmounts ? true : undefined}
+                        aria-describedby={
+                          errors.exactAmounts ? "exact-amounts-error" : "left-to-assign"
+                        }
+                        className={`${inputClass} pl-8`}
+                      />
+                    </div>
+                  </div>
+                ))
+              )}
+              {splitPeople.length > 0 && (
+                <p id="left-to-assign" className="text-ds-sm text-muted">
+                  {amountMinor === null
+                    ? "Enter the amount above to see what is left to assign."
+                    : assignedMinor > amountMinor
+                      ? `${formatMoney(assignedMinor - amountMinor, group.currency)} more than ` +
+                        "the amount is assigned. Lower someone's part."
+                      : `Left to assign: ${formatMoney(amountMinor - assignedMinor, group.currency)}`}
+                </p>
+              )}
+              {errors.exactAmounts && (
+                <p id="exact-amounts-error" role="alert" className="text-ds-sm text-neg">
+                  {errors.exactAmounts}
+                </p>
+              )}
+            </fieldset>
+          )}
 
           {saveError && (
             <p role="alert" className="rounded-card border border-neg bg-surface p-card text-neg">

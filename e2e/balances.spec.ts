@@ -33,7 +33,7 @@ async function addExpense(
   },
 ) {
   await page.getByLabel("Description").fill(description);
-  await page.getByLabel("Amount").fill(amount);
+  await page.getByLabel("Amount", { exact: true }).fill(amount);
 
   const paidByGroup = page.getByRole("group", { name: "Paid by" });
   await paidByGroup.locator("label", { hasText: paidBy }).click();

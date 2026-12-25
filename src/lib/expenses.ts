@@ -1,5 +1,7 @@
-import type { Expense, Group, Person } from "./groups";
-import { parseMoney } from "./money";
+import type { Expense, Group } from "./groups";
+import { formatMoney, parseMoney } from "./money";
+
+export type SplitMode = "equal" | "exact";
 
 /** What a person filled in on the add-expense form, before it is checked. */
 export type ExpenseDraft = {
@@ -7,7 +9,14 @@ export type ExpenseDraft = {
   amount: string;
   paidBy: string;
   splitBetween: string[];
+  /** "equal" shares the amount evenly; "exact" uses `exactAmounts`. */
+  splitMode: SplitMode;
+  /** Person id → the part typed for them. Only read for people in `splitBetween`. */
+  exactAmounts: Record<string, string>;
 };
+
+/** What an expense is checked against: who is in the group, and its currency. */
+export type ExpenseContext = Pick<Group, "people" | "currency">;
 
 /** One message per field that needs fixing, saying what to do about it. */
 export type ExpenseDraftErrors = {
@@ -15,6 +24,7 @@ export type ExpenseDraftErrors = {
   amount?: string;
   paidBy?: string;
   splitBetween?: string;
+  exactAmounts?: string;
 };
 
 export type CreateExpenseResult =
@@ -28,6 +38,7 @@ type ValidatedDraft =
         amountMinor: number;
         paidBy: string;
         splitBetween: string[];
+        shares?: Record<string, number>;
       };
     }
   | { ok: false; errors: ExpenseDraftErrors };
@@ -37,8 +48,13 @@ type ValidatedDraft =
  *
  * `splitBetween` is normalized to the group's person order so tie-breaking in
  * `splitEqually` stays predictable regardless of the order boxes were clicked.
+ *
+ * In "exact" mode every person ticked under For whom needs a positive part, and
+ * the parts must add up to the amount, so no minor unit is created or lost.
+ * Parts typed for people who are no longer ticked are ignored.
  */
-function validateExpenseDraft(draft: ExpenseDraft, people: readonly Person[]): ValidatedDraft {
+function validateExpenseDraft(draft: ExpenseDraft, group: ExpenseContext): ValidatedDraft {
+  const { people, currency } = group;
   const errors: ExpenseDraftErrors = {};
 
   const description = draft.description.trim();
@@ -62,7 +78,36 @@ function validateExpenseDraft(draft: ExpenseDraft, people: readonly Person[]): V
     errors.splitBetween = "Select at least one person under For whom.";
   }
 
-  if (errors.description || errors.amount || errors.paidBy || errors.splitBetween) {
+  let shares: Record<string, number> | undefined;
+  if (draft.splitMode === "exact" && splitBetween.length > 0) {
+    const parts: Record<string, number> = {};
+    for (const id of splitBetween) {
+      const part = parseMoney(draft.exactAmounts[id] ?? "");
+      if (part === null) {
+        const name = people.find((person) => person.id === id)?.name ?? "this person";
+        errors.exactAmounts = `Enter ${name}'s part, such as 3000, or untick them under For whom.`;
+        break;
+      }
+      parts[id] = part;
+    }
+    if (!errors.exactAmounts && amountMinor !== null) {
+      const assigned = Object.values(parts).reduce((total, part) => total + part, 0);
+      if (assigned !== amountMinor) {
+        errors.exactAmounts =
+          `The amounts add up to ${formatMoney(assigned, currency)}, ` +
+          `not ${formatMoney(amountMinor, currency)}.`;
+      }
+    }
+    shares = parts;
+  }
+
+  if (
+    errors.description ||
+    errors.amount ||
+    errors.paidBy ||
+    errors.splitBetween ||
+    errors.exactAmounts
+  ) {
     return { ok: false, errors };
   }
 
@@ -73,6 +118,7 @@ function validateExpenseDraft(draft: ExpenseDraft, people: readonly Person[]): V
       amountMinor: amountMinor!,
       paidBy: draft.paidBy,
       splitBetween,
+      ...(shares ? { shares } : {}),
     },
   };
 }
@@ -85,11 +131,11 @@ function validateExpenseDraft(draft: ExpenseDraft, people: readonly Person[]): V
  */
 export function createExpense(
   draft: ExpenseDraft,
-  people: readonly Person[],
+  group: ExpenseContext,
   newId: () => string,
   now: () => string = () => new Date().toISOString(),
 ): CreateExpenseResult {
-  const validated = validateExpenseDraft(draft, people);
+  const validated = validateExpenseDraft(draft, group);
   if (!validated.ok) return validated;
 
   return {
@@ -104,14 +150,15 @@ export function createExpense(
 
 /**
  * Checks an expense draft against the group's people and returns an updated Expense
- * preserving `existing.id` and `existing.createdAt`.
+ * preserving `existing.id` and `existing.createdAt`. Switching an exact split
+ * back to "equal" drops its `shares`.
  */
 export function updateExpense(
   draft: ExpenseDraft,
   existing: Expense,
-  people: Person[],
+  group: ExpenseContext,
 ): CreateExpenseResult {
-  const validated = validateExpenseDraft(draft, people);
+  const validated = validateExpenseDraft(draft, group);
   if (!validated.ok) return validated;
 
   return {

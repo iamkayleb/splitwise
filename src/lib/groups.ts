@@ -14,6 +14,13 @@ export type Expense = {
   amountMinor: number;
   paidBy: string;
   splitBetween: string[];
+  /**
+   * Each person's part, in minor units, when the expense was not split equally.
+   * The keys are exactly `splitBetween` and the values add up to `amountMinor`.
+   * Absent for an equal split, which is what every expense saved before this
+   * field existed was.
+   */
+  shares?: Record<string, number>;
   createdAt: string;
 };
 
