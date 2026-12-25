@@ -1,3 +1,4 @@
+import type { Category } from "./categories";
 import type { Currency } from "./money";
 
 /**
@@ -27,6 +28,11 @@ export type Expense = {
    * dated by `createdAt` (see `expenseDate`).
    */
   date?: string;
+  /**
+   * What it was for. Absent on expenses saved before this field existed; those
+   * are shown as "Other" (see `expenseCategory`).
+   */
+  category?: Category;
   createdAt: string;
 };
 
