@@ -576,6 +576,99 @@ describe("GroupPage", () => {
     });
   });
 
+  describe("expense notes", () => {
+    const dinner: Expense = {
+      id: "e1",
+      description: "Dinner",
+      amountMinor: 1800000,
+      paidBy: "p1",
+      splitBetween: ["p1", "p2"],
+      date: "2026-12-22",
+      category: "Food and drink",
+      note: "Includes Bayo's birthday cake",
+      createdAt: "2026-12-22T09:00:00.000Z",
+    };
+
+    function addDinner() {
+      fireEvent.change(screen.getByLabelText("Description"), { target: { value: "Dinner" } });
+      fireEvent.change(screen.getByLabelText("Amount"), { target: { value: "18000" } });
+    }
+
+    it("counts down the characters left, ignoring spaces around the note", () => {
+      renderGroupPage(group);
+      const note = screen.getByLabelText("Note");
+      expect(note.getAttribute("aria-describedby")).toBe("expense-note-left");
+      expect(screen.getByText("200 characters left")).toBeTruthy();
+
+      fireEvent.change(note, { target: { value: "  Cake  " } });
+      expect(screen.getByText("196 characters left")).toBeTruthy();
+
+      fireEvent.change(note, { target: { value: "x".repeat(199) } });
+      expect(screen.getByText("1 character left")).toBeTruthy();
+
+      fireEvent.change(note, { target: { value: "x".repeat(202) } });
+      expect(screen.getByText("2 characters too many")).toBeTruthy();
+    });
+
+    it("stores the note trimmed and clears the field after adding", () => {
+      const onAddExpense = vi.fn();
+      renderGroupPage(group, { onAddExpense });
+
+      addDinner();
+      fireEvent.change(screen.getByLabelText("Note"), {
+        target: { value: " Includes Bayo's birthday cake " },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Add expense" }));
+
+      expect(onAddExpense).toHaveBeenCalledWith(
+        "g1",
+        expect.objectContaining({ note: "Includes Bayo's birthday cake" }),
+      );
+      expect((screen.getByLabelText("Note") as HTMLTextAreaElement).value).toBe("");
+    });
+
+    it("refuses a note of 201 characters and moves focus to it", () => {
+      const onAddExpense = vi.fn();
+      renderGroupPage(group, { onAddExpense });
+
+      addDinner();
+      fireEvent.change(screen.getByLabelText("Note"), { target: { value: "x".repeat(201) } });
+      fireEvent.click(screen.getByRole("button", { name: "Add expense" }));
+
+      expect(onAddExpense).not.toHaveBeenCalled();
+      expect(screen.getByRole("alert").textContent).toBe("Keep the note to 200 characters.");
+      expect(document.activeElement).toBe(screen.getByLabelText("Note"));
+    });
+
+    it("shows the note under its row, and nothing for an expense without one", () => {
+      const taxi: Expense = { ...dinner, id: "e2", description: "Taxi" };
+      delete taxi.note;
+      renderGroupPage({ ...group, expenses: [dinner, taxi] });
+
+      const list = within(screen.getByTestId("expenses-list"));
+      expect(list.getByText("Includes Bayo's birthday cake").closest("li")?.textContent).toContain(
+        "Dinner",
+      );
+      expect(list.getByText("Taxi").closest("li")?.textContent).not.toContain("birthday");
+    });
+
+    it("fills the note when editing, and clearing it saves the expense without one", () => {
+      const onEditExpense = vi.fn();
+      renderGroupPage({ ...group, expenses: [dinner] }, { onEditExpense });
+
+      fireEvent.click(screen.getByRole("button", { name: "Edit Dinner" }));
+      const note = screen.getByLabelText("Note") as HTMLTextAreaElement;
+      expect(note.value).toBe("Includes Bayo's birthday cake");
+
+      fireEvent.change(note, { target: { value: "" } });
+      fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+
+      const withoutNote: Expense = { ...dinner };
+      delete withoutNote.note;
+      expect(onEditExpense).toHaveBeenCalledWith("g1", withoutNote);
+    });
+  });
+
   describe("editing an expense", () => {
     const withTwo: Group = {
       ...group,
