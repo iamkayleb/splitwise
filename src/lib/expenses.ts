@@ -1,7 +1,8 @@
 import type { Expense, Group } from "./groups";
 import { formatMoney, parseMoney } from "./money";
+import { splitByWeights } from "./split";
 
-export type SplitMode = "equal" | "exact";
+export type SplitMode = "equal" | "exact" | "shares" | "percent";
 
 /** What a person filled in on the add-expense form, before it is checked. */
 export type ExpenseDraft = {
@@ -9,10 +10,18 @@ export type ExpenseDraft = {
   amount: string;
   paidBy: string;
   splitBetween: string[];
-  /** "equal" shares the amount evenly; "exact" uses `exactAmounts`. */
+  /**
+   * "equal" shares the amount evenly; "exact" uses `exactAmounts`; "shares" and
+   * "percent" divide the amount in proportion to `weights`.
+   */
   splitMode: SplitMode;
   /** Person id → the part typed for them. Only read for people in `splitBetween`. */
   exactAmounts: Record<string, string>;
+  /**
+   * Person id → the shares ("shares") or percentage ("percent") typed for them.
+   * Only read for people in `splitBetween`.
+   */
+  weights: Record<string, string>;
 };
 
 /** What an expense is checked against: who is in the group, and its currency. */
@@ -25,10 +34,81 @@ export type ExpenseDraftErrors = {
   paidBy?: string;
   splitBetween?: string;
   exactAmounts?: string;
+  weights?: string;
 };
 
 export type CreateExpenseResult =
   { ok: true; expense: Expense } | { ok: false; errors: ExpenseDraftErrors };
+
+const SHARES_ERROR = "Give each person a whole number of shares, at least one in total.";
+
+const WHOLE_NUMBER = /^\d+$/;
+
+/** A typed number of shares (a whole number, zero or more), or null if it is not one. */
+export function parseShares(input: string): number | null {
+  const typed = input.trim();
+  if (!WHOLE_NUMBER.test(typed)) return null;
+  const shares = Number(typed);
+  return Number.isSafeInteger(shares) ? shares : null;
+}
+
+// A percentage with at most two decimals, such as 25 or 33.33.
+const PERCENTAGE = /^(\d+)(?:\.(\d{1,2}))?$/;
+
+/** A typed percentage in hundredths of a percent (25 → 2500), or null if it is not one. */
+export function parsePercentage(input: string): number | null {
+  const match = PERCENTAGE.exec(input.trim());
+  if (!match) return null;
+  const hundredths = Number(match[1]) * 100 + Number((match[2] ?? "").padEnd(2, "0"));
+  return Number.isSafeInteger(hundredths) ? hundredths : null;
+}
+
+/** Hundredths of a percent as a person would write it: 9000 → "90", 9950 → "99.5". */
+export function formatPercentage(hundredths: number): string {
+  const whole = Math.floor(hundredths / 100);
+  const fraction = String(hundredths % 100)
+    .padStart(2, "0")
+    .replace(/0+$/, "");
+  return fraction ? `${whole}.${fraction}` : String(whole);
+}
+
+/**
+ * Reads the weights typed for `splitBetween` in "shares" or "percent" mode, as
+ * whole numbers for `splitByWeights` (percentages in hundredths), or the
+ * message saying what to fix.
+ */
+function parseWeights(
+  draft: ExpenseDraft,
+  splitBetween: string[],
+  people: ExpenseContext["people"],
+): { ok: true; weights: [string, number][] } | { ok: false; error: string } {
+  const weights: [string, number][] = [];
+  for (const id of splitBetween) {
+    const typed = draft.weights[id] ?? "";
+    if (draft.splitMode === "shares") {
+      const shares = parseShares(typed);
+      if (shares === null) return { ok: false, error: SHARES_ERROR };
+      weights.push([id, shares]);
+    } else {
+      const hundredths = parsePercentage(typed);
+      if (hundredths === null) {
+        const name = people.find((person) => person.id === id)?.name ?? "this person";
+        return {
+          ok: false,
+          error: `Enter ${name}'s percentage, such as 25, or untick them under For whom.`,
+        };
+      }
+      weights.push([id, hundredths]);
+    }
+  }
+
+  const total = weights.reduce((sum, [, weight]) => sum + weight, 0);
+  if (draft.splitMode === "shares" && total === 0) return { ok: false, error: SHARES_ERROR };
+  if (draft.splitMode === "percent" && total !== 10000) {
+    return { ok: false, error: `The percentages add up to ${formatPercentage(total)}%, not 100%.` };
+  }
+  return { ok: true, weights };
+}
 
 type ValidatedDraft =
   | {
@@ -52,6 +132,10 @@ type ValidatedDraft =
  * In "exact" mode every person ticked under For whom needs a positive part, and
  * the parts must add up to the amount, so no minor unit is created or lost.
  * Parts typed for people who are no longer ticked are ignored.
+ *
+ * In "shares" mode every ticked person needs a whole number of shares, at least
+ * one in total; in "percent" mode their percentages must add up to 100. Either
+ * way the amount is divided by `splitBetween` and stored as `shares`.
  */
 function validateExpenseDraft(draft: ExpenseDraft, group: ExpenseContext): ValidatedDraft {
   const { people, currency } = group;
@@ -101,12 +185,22 @@ function validateExpenseDraft(draft: ExpenseDraft, group: ExpenseContext): Valid
     shares = parts;
   }
 
+  if ((draft.splitMode === "shares" || draft.splitMode === "percent") && splitBetween.length > 0) {
+    const parsed = parseWeights(draft, splitBetween, people);
+    if (!parsed.ok) {
+      errors.weights = parsed.error;
+    } else if (amountMinor !== null) {
+      shares = Object.fromEntries(splitByWeights(amountMinor, parsed.weights));
+    }
+  }
+
   if (
     errors.description ||
     errors.amount ||
     errors.paidBy ||
     errors.splitBetween ||
-    errors.exactAmounts
+    errors.exactAmounts ||
+    errors.weights
   ) {
     return { ok: false, errors };
   }
@@ -150,8 +244,8 @@ export function createExpense(
 
 /**
  * Checks an expense draft against the group's people and returns an updated Expense
- * preserving `existing.id` and `existing.createdAt`. Switching an exact split
- * back to "equal" drops its `shares`.
+ * preserving `existing.id` and `existing.createdAt`. Switching an exact or
+ * weighted split back to "equal" drops its `shares`.
  */
 export function updateExpense(
   draft: ExpenseDraft,
