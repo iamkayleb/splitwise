@@ -176,6 +176,32 @@ describe("storage", () => {
     expect(loadGroups()).toEqual([lagos]);
   });
 
+  it("loads an expense saved without a note, as every earlier one was, unchanged", () => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ version: 1, groups: [lagos] }));
+    const [group] = loadGroups();
+    expect(group?.expenses).toEqual(lagos.expenses);
+    expect("note" in (group?.expenses[0] ?? {})).toBe(false);
+  });
+
+  it.each([
+    ["a short note", "Includes Bayo's birthday cake"],
+    ["a note of exactly 200 characters", "x".repeat(200)],
+  ])("loads an expense with %s back equal", (_, note) => {
+    const noted: Group = { ...lagos, expenses: [{ ...lagos.expenses[0]!, note }] };
+    saveGroups([noted]);
+    expect(loadGroups()).toEqual([noted]);
+  });
+
+  it.each([
+    ["longer than 200 characters", "x".repeat(201)],
+    ["a number", 1],
+    ["null", null],
+  ])("drops a stored group whose expense has a note that is %s", (_, note) => {
+    const group = { ...flat, expenses: [{ ...lagos.expenses[0]!, paidBy: "p4", note }] };
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ version: 1, groups: [group, lagos] }));
+    expect(loadGroups()).toEqual([lagos]);
+  });
+
   it.each([
     ["an impossible day", "2026-02-30"],
     ["an impossible month", "2026-13-01"],

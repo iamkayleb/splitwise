@@ -24,6 +24,7 @@ const draft = (over: Partial<ExpenseDraft> = {}): ExpenseDraft => ({
   amount: "9000",
   date: "2026-12-22",
   category: "Other",
+  note: "",
   paidBy: "p1",
   splitBetween: ["p1", "p2", "p3"],
   splitMode: "equal",
@@ -595,6 +596,73 @@ describe("expense category", () => {
 
   it("updateExpense refuses an unknown category just like createExpense", () => {
     const invalid = draft({ category: "Fuel" });
+    expect(updateExpense(invalid, existing, lagos)).toEqual(
+      createExpense(invalid, lagos, () => "e1"),
+    );
+  });
+});
+
+describe("expense note", () => {
+  const existing: Expense = {
+    id: "e1",
+    description: "Dinner",
+    amountMinor: 1800000,
+    paidBy: "p1",
+    splitBetween: ["p1", "p2"],
+    date: "2026-12-22",
+    category: "Food and drink",
+    note: "Includes Bayo's birthday cake",
+    createdAt: "2026-12-22T09:00:00.000Z",
+  };
+
+  it("[AC-4] stores the note trimmed", () => {
+    const result = createExpense(
+      draft({ note: "  Includes Bayo's birthday cake \n" }),
+      lagos,
+      () => "e1",
+    );
+    expect(result.ok && result.expense.note).toBe("Includes Bayo's birthday cake");
+  });
+
+  it.each(["", "   ", "\n\t"])("[AC-4] stores no note at all for %j", (note) => {
+    const result = createExpense(draft({ note }), lagos, () => "e1");
+    expect(result.ok).toBe(true);
+    expect(result.ok && "note" in result.expense).toBe(false);
+  });
+
+  it("[AC-4] accepts a note of exactly 200 characters", () => {
+    const note = "x".repeat(200);
+    const result = createExpense(draft({ note }), lagos, () => "e1");
+    expect(result.ok && result.expense.note).toBe(note);
+  });
+
+  it("[AC-4] refuses a note of 201 characters", () => {
+    const result = createExpense(draft({ note: "x".repeat(201) }), lagos, () => "e1");
+    expect(result).toEqual({
+      ok: false,
+      errors: { note: "Keep the note to 200 characters." },
+    });
+  });
+
+  it("[AC-4] counts the note after trimming, so spaces around 200 characters are fine", () => {
+    const result = createExpense(draft({ note: ` ${"x".repeat(200)} ` }), lagos, () => "e1");
+    expect(result.ok && result.expense.note).toBe("x".repeat(200));
+  });
+
+  it("updateExpense changes the note and keeps createdAt", () => {
+    const result = updateExpense(draft({ note: "Chi pays her part in cash" }), existing, lagos);
+    expect(result.ok && result.expense.note).toBe("Chi pays her part in cash");
+    expect(result.ok && result.expense.createdAt).toBe(existing.createdAt);
+  });
+
+  it("updateExpense with the note cleared drops it", () => {
+    const result = updateExpense(draft({ note: "  " }), existing, lagos);
+    expect(result.ok).toBe(true);
+    expect(result.ok && "note" in result.expense).toBe(false);
+  });
+
+  it("updateExpense refuses a note of 201 characters just like createExpense", () => {
+    const invalid = draft({ note: "x".repeat(201) });
     expect(updateExpense(invalid, existing, lagos)).toEqual(
       createExpense(invalid, lagos, () => "e1"),
     );

@@ -14,7 +14,7 @@ import {
   type ExpenseDraftErrors,
   type SplitMode,
 } from "../lib/expenses";
-import { peopleCount, type Expense, type Group } from "../lib/groups";
+import { NOTE_MAX_LENGTH, peopleCount, type Expense, type Group } from "../lib/groups";
 import { newId } from "../lib/id";
 import { currencySymbol, formatMoney, formatMoneyInput, parseMoney } from "../lib/money";
 import { settleUp } from "../lib/settle";
@@ -79,6 +79,7 @@ export function GroupPage({
   const [amount, setAmount] = useState("");
   const [date, setDate] = useState(() => calendarDate(new Date()));
   const [category, setCategory] = useState<string>(DEFAULT_CATEGORY);
+  const [note, setNote] = useState("");
   const [paidBy, setPaidBy] = useState(() => group?.people[0]?.id ?? "");
   const [splitBetween, setSplitBetween] = useState<string[]>(
     () => group?.people.map((person) => person.id) ?? [],
@@ -132,6 +133,9 @@ export function GroupPage({
     0,
   );
   const weighted = splitMode === "shares" || splitMode === "percent";
+  // Counted after trimming, as `createExpense` counts it, so the number shown
+  // says whether saving will be refused.
+  const noteLeft = NOTE_MAX_LENGTH - note.trim().length;
   const weightsTotal = splitPeople.reduce((total, person) => {
     const typed = weights[person.id] ?? "";
     return total + ((splitMode === "shares" ? parseShares(typed) : parsePercentage(typed)) ?? 0);
@@ -171,6 +175,7 @@ export function GroupPage({
     setAmount("");
     setDate(calendarDate(new Date()));
     setCategory(DEFAULT_CATEGORY);
+    setNote("");
     setPaidBy(targetGroup.people[0]?.id ?? "");
     setSplitBetween(targetGroup.people.map((person) => person.id));
     setSplitMode("equal");
@@ -188,6 +193,7 @@ export function GroupPage({
     setAmount(formatMoneyInput(expense.amountMinor));
     setDate(expenseDate(expense));
     setCategory(expenseCategory(expense));
+    setNote(expense.note ?? "");
     setPaidBy(expense.paidBy);
     setSplitBetween(expense.splitBetween);
     setSplitMode(expense.shares ? "exact" : "equal");
@@ -219,6 +225,7 @@ export function GroupPage({
       amount,
       date,
       category,
+      note,
       paidBy,
       splitBetween,
       splitMode,
@@ -242,6 +249,8 @@ export function GroupPage({
         document.getElementById(`exact-amount-${splitPeople[0].id}`)?.focus();
       } else if (result.errors.weights && splitPeople[0]) {
         document.getElementById(`weight-${splitPeople[0].id}`)?.focus();
+      } else if (result.errors.note) {
+        document.getElementById("expense-note")?.focus();
       }
       return;
     }
@@ -813,6 +822,36 @@ export function GroupPage({
             </fieldset>
           )}
 
+          <div className="space-y-2">
+            <label htmlFor="expense-note" className="block text-ds-sm font-semibold text-ink">
+              Note
+            </label>
+            <textarea
+              id="expense-note"
+              rows={2}
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+              aria-invalid={errors.note ? true : undefined}
+              aria-describedby={
+                errors.note ? "expense-note-left expense-note-error" : "expense-note-left"
+              }
+              className={inputClass}
+            />
+            <p
+              id="expense-note-left"
+              className={`text-ds-sm ${noteLeft < 0 ? "text-neg" : "text-muted"}`}
+            >
+              {noteLeft >= 0
+                ? `${noteLeft} ${noteLeft === 1 ? "character" : "characters"} left`
+                : `${-noteLeft} ${noteLeft === -1 ? "character" : "characters"} too many`}
+            </p>
+            {errors.note && (
+              <p id="expense-note-error" role="alert" className="text-ds-sm text-neg">
+                {errors.note}
+              </p>
+            )}
+          </div>
+
           {saveError && (
             <p role="alert" className="rounded-card border border-neg bg-surface p-card text-neg">
               {saveError}
@@ -893,6 +932,11 @@ export function GroupPage({
                         <span aria-hidden="true"> · </span>
                         <span>{splitText}</span>
                       </p>
+                      {expense.note && (
+                        <p className="whitespace-pre-line break-words text-ds-sm text-muted">
+                          {expense.note}
+                        </p>
+                      )}
                     </div>
                     <p className="shrink-0 text-ds-base font-semibold text-ink">
                       {formatMoney(expense.amountMinor, group.currency)}
