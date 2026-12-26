@@ -1,4 +1,6 @@
-import type { Group } from "./groups";
+import { computeBalances } from "./balances";
+import { sortExpenses } from "./expenses";
+import type { Expense, Group } from "./groups";
 import { expenseShares } from "./split";
 
 export type PersonSpending = { personId: string; paidMinor: number; shareMinor: number };
@@ -41,4 +43,73 @@ export function spendingByPerson(group: Group): PersonSpending[] {
   }
 
   return Array.from(spending.values());
+}
+
+export type PersonSummary = {
+  paidMinor: number;
+  shareMinor: number;
+  sentMinor: number;
+  receivedMinor: number;
+  balanceMinor: number;
+};
+
+/**
+ * One person's part in the group, in minor units: what they paid for
+ * expenses, their share of them, what they paid back to others in recorded
+ * payments (`sentMinor`) and what others paid back to them (`receivedMinor`).
+ *
+ * `balanceMinor` is the person's balance from `computeBalances`, and always
+ * equals `paidMinor - shareMinor + sentMinor - receivedMinor`: paying someone
+ * back moves a person towards being owed, as being paid back moves them
+ * towards owing.
+ *
+ * `null` when no one in the group has that id, including a person who was
+ * removed, so a stale link shows "not found" rather than a page of zeroes.
+ */
+export function personSummary(group: Group, personId: string): PersonSummary | null {
+  if (!group.people.some((person) => person.id === personId)) return null;
+
+  const spending = spendingByPerson(group).find((entry) => entry.personId === personId);
+  let sentMinor = 0;
+  let receivedMinor = 0;
+  for (const settlement of group.settlements ?? []) {
+    if (settlement.from === personId) sentMinor += settlement.amountMinor;
+    if (settlement.to === personId) receivedMinor += settlement.amountMinor;
+  }
+
+  return {
+    paidMinor: spending?.paidMinor ?? 0,
+    shareMinor: spending?.shareMinor ?? 0,
+    sentMinor,
+    receivedMinor,
+    balanceMinor: computeBalances(group).get(personId) ?? 0,
+  };
+}
+
+export type PersonExpense = { expense: Expense; paidMinor: number; shareMinor: number };
+
+/**
+ * The expenses a person was part of, as the expense list orders them (most
+ * recent first), each with what that person paid towards it and their share
+ * of it in minor units. Part of means they paid for it or it was split
+ * between them and others, so a payer outside the split is listed with a
+ * share of 0.
+ *
+ * An expense split between nobody is left out, as `spendingByPerson` and
+ * `computeBalances` leave it out, so the shares listed add up to the
+ * person's `shareMinor` and what they paid adds up to their `paidMinor`.
+ */
+export function personExpenses(group: Group, personId: string): PersonExpense[] {
+  const listed: PersonExpense[] = [];
+  for (const expense of sortExpenses(group.expenses)) {
+    if (expense.splitBetween.length === 0) continue;
+    const paid = expense.paidBy === personId;
+    if (!paid && !expense.splitBetween.includes(personId)) continue;
+    listed.push({
+      expense,
+      paidMinor: paid ? expense.amountMinor : 0,
+      shareMinor: expenseShares(expense).get(personId) ?? 0,
+    });
+  }
+  return listed;
 }

@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { GroupPage } from "./components/GroupPage";
 import { GroupSettings, type SaveOptions } from "./components/GroupSettings";
 import { NewGroup } from "./components/NewGroup";
+import { PersonPage } from "./components/PersonPage";
 import { removeExpense } from "./lib/expenses";
 import { peopleCount, removeGroup, type Expense, type Group, type Settlement } from "./lib/groups";
 import { formatMoney } from "./lib/money";
@@ -14,7 +15,8 @@ type Route =
   | { screen: "home" }
   | { screen: "new" }
   | { screen: "group"; id: string }
-  | { screen: "settings"; id: string };
+  | { screen: "settings"; id: string }
+  | { screen: "person"; id: string; personId: string };
 
 function decodeId(raw: string): string {
   try {
@@ -25,13 +27,18 @@ function decodeId(raw: string): string {
 }
 
 /**
- * Hash routes (`#/new`, `#/groups/<id>`, `#/groups/<id>/settings`), so every
+ * Hash routes (`#/new`, `#/groups/<id>`, `#/groups/<id>/settings`,
+ * `#/groups/<id>/people/<personId>`), so every
  * screen works under the GitHub Pages sub-path without a server to rewrite
  * URLs. Anything unrecognised is home, which always offers a next step.
  */
 function currentRoute(): Route {
   const hash = window.location.hash;
   if (hash === "#/new") return { screen: "new" };
+  const personMatch = /^#\/groups\/([^/]+)\/people\/([^/]+)$/.exec(hash);
+  if (personMatch && personMatch[1] && personMatch[2]) {
+    return { screen: "person", id: decodeId(personMatch[1]), personId: decodeId(personMatch[2]) };
+  }
   const settingsMatch = /^#\/groups\/(.+)\/settings$/.exec(hash);
   if (settingsMatch && settingsMatch[1]) {
     return { screen: "settings", id: decodeId(settingsMatch[1]) };
@@ -143,6 +150,12 @@ export function App() {
   if (route.screen === "settings") {
     const group = groups.find((g) => g.id === route.id);
     return <GroupSettings key={route.id} group={group} onSave={updateGroup} />;
+  }
+  if (route.screen === "person") {
+    const group = groups.find((g) => g.id === route.id);
+    return (
+      <PersonPage key={`${route.id}/${route.personId}`} group={group} personId={route.personId} />
+    );
   }
   if (route.screen === "group") {
     const group = groups.find((g) => g.id === route.id);

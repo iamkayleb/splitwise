@@ -508,11 +508,18 @@ export function GroupPage({
               return (
                 <li
                   key={person.id}
-                  className="flex items-baseline justify-between gap-4 px-card py-3"
+                  className="flex items-center justify-between gap-4 px-card py-1"
                 >
-                  <span className="min-w-0 break-words text-ds-base font-semibold text-ink">
+                  <a
+                    href={`#/groups/${encodeURIComponent(group.id)}/people/${encodeURIComponent(person.id)}`}
+                    className={
+                      "inline-flex min-h-11 min-w-0 items-center break-words text-ds-base " +
+                      "font-semibold text-ink underline decoration-accent underline-offset-4 " +
+                      "focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
+                    }
+                  >
                     {person.name}
-                  </span>{" "}
+                  </a>{" "}
                   {balance > 0 ? (
                     <span className="shrink-0 text-ds-base text-pos">
                       is owed {formatMoney(balance, group.currency)}
