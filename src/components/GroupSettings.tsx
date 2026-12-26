@@ -3,7 +3,9 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import {
   addPerson,
   inAnExpenseError,
+  inASettlementError,
   isInAnExpense,
+  isInASettlement,
   removePerson,
   renameGroup,
   renamePerson,
@@ -350,7 +352,7 @@ export function GroupSettings({ group, onSave }: Props) {
                       >
                         Rename
                       </button>
-                      {!isInAnExpense(group, person.id) && (
+                      {!isInAnExpense(group, person.id) && !isInASettlement(group, person.id) && (
                         <button
                           type="button"
                           id={`remove-person-${person.id}`}
@@ -364,8 +366,12 @@ export function GroupSettings({ group, onSave }: Props) {
                     </div>
                   )}
                 </div>
-                {isInAnExpense(group, person.id) && (
+                {isInAnExpense(group, person.id) ? (
                   <p className="text-ds-sm text-muted">{inAnExpenseError(person)}</p>
+                ) : (
+                  isInASettlement(group, person.id) && (
+                    <p className="text-ds-sm text-muted">{inASettlementError(person)}</p>
+                  )
                 )}
                 {confirmingRemoveId === person.id && (
                   <div

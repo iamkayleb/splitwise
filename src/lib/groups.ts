@@ -43,6 +43,23 @@ export type Expense = {
   createdAt: string;
 };
 
+/**
+ * A payment one person made to another to settle up, such as Bayo handing Ada
+ * the ₦3,000 the plan said he owed. It is not spending: it moves balance from
+ * `to` back to `from` without touching what anyone spent.
+ */
+export type Settlement = {
+  id: string;
+  /** Who paid. */
+  from: string;
+  /** Who was paid. */
+  to: string;
+  amountMinor: number;
+  /** The day it was recorded, `YYYY-MM-DD`. */
+  date: string;
+  createdAt: string;
+};
+
 /** The longest note an expense may carry. */
 export const NOTE_MAX_LENGTH = 200;
 
@@ -52,6 +69,8 @@ export type Group = {
   currency: Currency;
   people: Person[];
   expenses: Expense[];
+  /** Payments recorded between people. Absent on groups saved before this field existed. */
+  settlements?: Settlement[];
 };
 
 /** What a person filled in on the new-group screen, before it is checked. */
@@ -217,13 +236,25 @@ export function inAnExpenseError(person: Person): string {
   return `${person.name} is in an expense, so they can't be removed.`;
 }
 
+/** Whether `personId` paid, or was paid, in any of the group's recorded payments. */
+export function isInASettlement(group: Group, personId: string): boolean {
+  return (group.settlements ?? []).some(
+    (settlement) => settlement.from === personId || settlement.to === personId,
+  );
+}
+
+/** The refusal shown for someone who cannot be removed because a recorded payment names them. */
+export function inASettlementError(person: Person): string {
+  return `${person.name} has a recorded payment, so they can't be removed.`;
+}
+
 /**
  * Returns a copy of `group` without the person whose id is `personId`, or an
  * error message.
  *
- * Only someone in no expense can be removed: an expense that names a person who
- * is gone could no longer say who paid or who shared it, and the balances would
- * stop adding up to zero. A group also keeps at least `MIN_PEOPLE` people, as
+ * Only someone in no expense and no recorded payment can be removed: an expense
+ * or payment that names a person who is gone could no longer say who paid, and
+ * the balances would stop adding up to zero. A group also keeps at least `MIN_PEOPLE` people, as
  * `createGroup` requires.
  */
 export function removePerson(group: Group, personId: string): RemovePersonResult {
@@ -231,6 +262,10 @@ export function removePerson(group: Group, personId: string): RemovePersonResult
   if (!person) return { ok: false, error: MISSING_PERSON_ERROR };
 
   if (isInAnExpense(group, personId)) return { ok: false, error: inAnExpenseError(person) };
+
+  if (isInASettlement(group, personId)) {
+    return { ok: false, error: inASettlementError(person) };
+  }
 
   if (group.people.length <= MIN_PEOPLE) {
     return { ok: false, error: `A group needs at least ${MIN_PEOPLE} people.` };

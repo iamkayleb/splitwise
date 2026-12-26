@@ -71,7 +71,8 @@ test('[AC-1] a person adds "Dinner" and "Taxi" and sees the two settle-up paymen
   });
 
   const settle = page.getByRole("region", { name: "Settle up" });
-  await expect(settle.getByRole("listitem")).toHaveText([
+  await expect(settle.getByRole("listitem")).toHaveCount(2);
+  await expect(settle.getByTestId("settle-payment")).toHaveText([
     "Chi pays Ada ₦3,000.00",
     "Bayo pays Ada ₦1,500.00",
   ]);

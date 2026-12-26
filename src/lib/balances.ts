@@ -12,10 +12,15 @@ import { expenseShares } from "./split";
  * it). Every expense adds as much as it takes away, so the balances always sum
  * to exactly 0.
  *
+ * A recorded payment (`group.settlements`) adds its amount to the person who
+ * paid and takes it from the person paid, so Bayo handing Ada what he owed
+ * brings both of them closer to 0. It too adds as much as it takes away. A
+ * group saved before payments could be recorded has none.
+ *
  * The map has an entry for every person in the group, in the group's order,
- * including people in no expense (balance 0). An id an expense names that is
- * not in the group still gets an entry, after the group's people, so the total
- * stays 0 rather than quietly losing money.
+ * including people in no expense (balance 0). An id an expense or payment
+ * names that is not in the group still gets an entry, after the group's people,
+ * so the total stays 0 rather than quietly losing money.
  */
 export function computeBalances(group: Group): Map<string, number> {
   const balances = new Map<string, number>(group.people.map((person) => [person.id, 0]));
@@ -27,6 +32,11 @@ export function computeBalances(group: Group): Map<string, number> {
     for (const [id, share] of expenseShares(expense)) {
       add(id, -share);
     }
+  }
+
+  for (const settlement of group.settlements ?? []) {
+    add(settlement.from, settlement.amountMinor);
+    add(settlement.to, -settlement.amountMinor);
   }
 
   return balances;

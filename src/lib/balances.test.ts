@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { computeBalances } from "./balances";
-import type { Expense, Group } from "./groups";
+import type { Expense, Group, Settlement } from "./groups";
 
 function expense(
   id: string,
@@ -34,6 +34,10 @@ function lagosTrip(expenses: Expense[], extraPeople: string[] = []): Group {
     ],
     expenses,
   };
+}
+
+function settlement(id: string, from: string, to: string, amountMinor: number): Settlement {
+  return { id, from, to, amountMinor, date: "2026-12-22", createdAt: "2026-12-22T00:00:00.000Z" };
 }
 
 const sum = (balances: Map<string, number>) =>
@@ -155,5 +159,58 @@ describe("computeBalances", () => {
       ["chi", -1233899],
     ]);
     expect(sum(balances)).toBe(0);
+  });
+
+  describe("with recorded payments", () => {
+    const dinner = () => [expense("dinner", 900000, "ada", ["ada", "bayo", "chi"])];
+
+    it("[AC-3] raises the payer's balance and lowers the receiver's by the amount", () => {
+      const before = computeBalances(lagosTrip(dinner()));
+      const after = computeBalances({
+        ...lagosTrip(dinner()),
+        settlements: [settlement("s1", "bayo", "ada", 300000)],
+      });
+      expect(after.get("bayo")).toBe(before.get("bayo")! + 300000);
+      expect(after.get("ada")).toBe(before.get("ada")! - 300000);
+      expect(after.get("chi")).toBe(before.get("chi"));
+      expect(Array.from(after.entries())).toEqual([
+        ["ada", 300000],
+        ["bayo", 0],
+        ["chi", -300000],
+      ]);
+    });
+
+    it("[AC-3] still sums to exactly 0 with settlements, including over- and partial payments", () => {
+      const group: Group = {
+        ...lagosTrip([...dinner(), expense("taxi", 1000, "chi", ["ada", "bayo", "chi"])]),
+        settlements: [
+          settlement("s1", "bayo", "ada", 300000),
+          settlement("s2", "chi", "ada", 123457),
+          settlement("s3", "ada", "chi", 1),
+          settlement("s4", "chi", "bayo", 999999),
+        ],
+      };
+      expect(sum(computeBalances(group))).toBe(0);
+    });
+
+    it("[AC-3] gives a group without settlements the same balances as before", () => {
+      const without = lagosTrip(dinner());
+      expect("settlements" in without).toBe(false);
+      expect(Array.from(computeBalances(without).entries())).toEqual([
+        ["ada", 600000],
+        ["bayo", -300000],
+        ["chi", -300000],
+      ]);
+      expect(computeBalances({ ...without, settlements: [] })).toEqual(computeBalances(without));
+    });
+
+    it("keeps the total at 0 when a payment names someone no longer in the group", () => {
+      const balances = computeBalances({
+        ...lagosTrip(dinner()),
+        settlements: [settlement("s1", "gone", "ada", 500)],
+      });
+      expect(balances.get("gone")).toBe(500);
+      expect(sum(balances)).toBe(0);
+    });
   });
 });
