@@ -200,3 +200,11 @@ export function settleUp(balances: Map<string, number>, order: string[]): Paymen
 
   return payments;
 }
+
+/**
+ * The payments in a settle-up plan that involve one person, as payer or
+ * payee, in the plan's order. Empty when the person has nothing to settle.
+ */
+export function paymentsFor(payments: Payment[], personId: string): Payment[] {
+  return payments.filter((payment) => payment.from === personId || payment.to === personId);
+}

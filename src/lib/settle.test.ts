@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { settleUp, type Payment } from "./settle";
+import { paymentsFor, settleUp, type Payment } from "./settle";
 
 function applyPayments(balances: Map<string, number>, payments: Payment[]): Map<string, number> {
   const after = new Map(balances);
@@ -206,5 +206,41 @@ describe("settleUp", () => {
         ["a", "b"],
       ),
     ).toThrow(RangeError);
+  });
+});
+
+describe("paymentsFor", () => {
+  const plan: Payment[] = [
+    { from: "bayo", to: "ada", amountMinor: 500000 },
+    { from: "chi", to: "dayo", amountMinor: 300000 },
+    { from: "ada", to: "chi", amountMinor: 200000 },
+    { from: "dayo", to: "bayo", amountMinor: 100000 },
+  ];
+
+  it("[AC-4] returns exactly the payments a person pays or receives, in the plan's order", () => {
+    expect(paymentsFor(plan, "ada")).toEqual([plan[0], plan[2]]);
+    expect(paymentsFor(plan, "bayo")).toEqual([plan[0], plan[3]]);
+    expect(paymentsFor(plan, "chi")).toEqual([plan[1], plan[2]]);
+    expect(paymentsFor(plan, "dayo")).toEqual([plan[1], plan[3]]);
+  });
+
+  it("[AC-4] returns nothing for a person not in the plan", () => {
+    expect(paymentsFor(plan, "efe")).toEqual([]);
+    expect(paymentsFor([], "ada")).toEqual([]);
+  });
+
+  it("[AC-4] keeps the order settleUp produces", () => {
+    const balances = new Map([
+      ["ada", 600000],
+      ["bayo", -300000],
+      ["chi", -300000],
+    ]);
+    const settled = settleUp(balances, ["ada", "bayo", "chi"]);
+
+    expect(paymentsFor(settled, "ada")).toEqual(settled);
+    expect(paymentsFor(settled, "bayo")).toEqual([
+      { from: "bayo", to: "ada", amountMinor: 300000 },
+    ]);
+    expect(paymentsFor(settled, "chi")).toEqual([{ from: "chi", to: "ada", amountMinor: 300000 }]);
   });
 });

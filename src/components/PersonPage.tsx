@@ -1,7 +1,13 @@
+import { useEffect, useRef, useState } from "react";
+
+import { computeBalances } from "../lib/balances";
 import { formatCalendarDate } from "../lib/dates";
 import { expenseDate } from "../lib/expenses";
-import type { Group } from "../lib/groups";
+import type { Group, Settlement } from "../lib/groups";
+import { newId } from "../lib/id";
 import { formatMoney } from "../lib/money";
+import { paymentsFor, settleUp, type Payment } from "../lib/settle";
+import { recordSettlement } from "../lib/settlements";
 import { personExpenses, personSummary } from "../lib/spending";
 import { GroupNotFound } from "./GroupNotFound";
 
@@ -18,14 +24,30 @@ const secondaryLinkClass =
 type Props = {
   group: Group | undefined;
   personId: string;
+  /** Stores a payment; throws when the browser refuses to store it. */
+  onRecordPayment: (groupId: string, settlement: Settlement) => void;
 };
 
 /**
- * The `#/groups/<id>/people/<personId>` screen: one person's balance and how
- * it came about, from what they paid, their share, the payments they sent or
- * received, and the expenses they were part of.
+ * The `#/groups/<id>/people/<personId>` screen: one person's balance, the
+ * payments in the group's settle-up plan that involve them, and how the
+ * balance came about, from what they paid, their share, the payments they sent
+ * or received, and the expenses they were part of.
  */
-export function PersonPage({ group, personId }: Props) {
+export function PersonPage({ group, personId, onRecordPayment }: Props) {
+  // What the last "Record payment" did, read out because the line it was on goes away.
+  const [settleStatus, setSettleStatus] = useState("");
+  const [settleError, setSettleError] = useState<string | null>(null);
+  // Where focus goes once the next render has put that element on the page,
+  // because the button that had it is gone.
+  const focusAfterRender = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (focusAfterRender.current === null) return;
+    document.getElementById(focusAfterRender.current)?.focus();
+    focusAfterRender.current = null;
+  });
+
   if (!group) return <GroupNotFound />;
 
   const groupHref = `#/groups/${encodeURIComponent(group.id)}`;
@@ -41,6 +63,40 @@ export function PersonPage({ group, personId }: Props) {
     .sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : 0));
   const money = (amountMinor: number) => formatMoney(amountMinor, group.currency);
   const balance = summary.balanceMinor;
+  // The group page's plan, narrowed to this person, so the two never disagree.
+  const plan = paymentsFor(
+    settleUp(
+      computeBalances(group),
+      group.people.map((p) => p.id),
+    ),
+    personId,
+  );
+
+  function recordPayment(payment: Payment) {
+    if (!group) return;
+    const result = recordSettlement(group, payment, newId, new Date());
+    const settlement = result.ok ? result.group.settlements?.at(-1) : undefined;
+    if (!settlement) {
+      setSettleStatus("");
+      setSettleError(result.ok ? null : result.error);
+      return;
+    }
+    const fromName = peopleById.get(payment.from) ?? "Someone";
+    const toName = peopleById.get(payment.to) ?? "Someone";
+    try {
+      onRecordPayment(group.id, settlement);
+      setSettleError(null);
+      setSettleStatus(`Recorded: ${fromName} paid ${toName} ${money(payment.amountMinor)}.`);
+      // The line, and the button that had focus, are gone after the next render.
+      focusAfterRender.current = "person-settle-heading";
+    } catch {
+      setSettleStatus("");
+      setSettleError(
+        "The payment was not recorded: this browser refused to store it. Allow this site to " +
+          "store data (it is turned off in some private windows), then record it again.",
+      );
+    }
+  }
 
   const totals: { label: string; amountMinor: number }[] = [
     { label: "Paid", amountMinor: summary.paidMinor },
@@ -80,6 +136,73 @@ export function PersonPage({ group, personId }: Props) {
           )}
         </div>
       </header>
+
+      <section aria-labelledby="person-settle-heading" className="flex flex-col gap-3">
+        <h2
+          id="person-settle-heading"
+          tabIndex={-1}
+          className="font-heading text-lg text-ink focus:outline-none"
+        >
+          Settle up
+        </h2>
+        {/* Kept on the page while empty, so screen readers announce it when it fills. */}
+        <p aria-live="polite" className="text-ds-sm text-muted empty:sr-only">
+          {settleStatus}
+        </p>
+        {settleError && (
+          <p role="alert" className="rounded-card border border-neg bg-surface p-card text-neg">
+            {settleError}
+          </p>
+        )}
+        {plan.length === 0 ? (
+          <div
+            data-testid="person-settle-empty"
+            className="rounded-card border border-default bg-surface p-card"
+          >
+            <p className="text-ds-base font-semibold text-ink">
+              {person.name} has nothing to settle.
+            </p>
+          </div>
+        ) : (
+          <ul
+            data-testid="person-settle-list"
+            className="divide-y divide-row rounded-card border border-default bg-surface"
+          >
+            {plan.map((payment) => {
+              const fromName = peopleById.get(payment.from) ?? "Someone";
+              const toName = peopleById.get(payment.to) ?? "Someone";
+              return (
+                <li
+                  key={`${payment.from}-${payment.to}`}
+                  className="flex flex-wrap items-center justify-end gap-x-4 gap-y-2 px-card py-3"
+                >
+                  <span
+                    data-testid="person-settle-payment"
+                    className="flex min-w-0 flex-1 basis-full items-baseline justify-between gap-4"
+                  >
+                    <span className="min-w-0 break-words text-ds-base text-ink">
+                      <span className="font-semibold">{fromName}</span>{" "}
+                      <span className="text-muted">pays</span>{" "}
+                      <span className="font-semibold">{toName}</span>
+                    </span>{" "}
+                    <span className="shrink-0 text-ds-base font-semibold text-accent">
+                      {money(payment.amountMinor)}
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    aria-label={`Record payment: ${fromName} pays ${toName}`}
+                    onClick={() => recordPayment(payment)}
+                    className={secondaryLinkClass}
+                  >
+                    Record payment
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </section>
 
       <section aria-labelledby="totals-heading" className="flex flex-col gap-3">
         <h2 id="totals-heading" className="font-heading text-lg text-ink">
