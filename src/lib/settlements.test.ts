@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import type { Group } from "./groups";
-import { recordSettlement } from "./settlements";
+import type { Group, Settlement } from "./groups";
+import { recordSettlement, removeSettlement, sortSettlements } from "./settlements";
 
 const lagosTrip = (over: Partial<Group> = {}): Group => ({
   id: "g1",
@@ -101,5 +101,76 @@ describe("recordSettlement", () => {
         error: "Choose people in this group.",
       });
     }
+  });
+});
+
+const payment = (id: string, date: string, createdAt: string): Settlement => ({
+  id,
+  from: "chi",
+  to: "ada",
+  amountMinor: 100000,
+  date,
+  createdAt,
+});
+
+describe("removeSettlement", () => {
+  const s1 = payment("s1", "2026-12-21", "2026-12-21T09:00:00.000Z");
+  const s2 = payment("s2", "2026-12-22", "2026-12-22T09:00:00.000Z");
+  const s3 = payment("s3", "2026-12-23", "2026-12-23T09:00:00.000Z");
+
+  it("removes only that payment, leaving the other payments and the expenses untouched", () => {
+    const group = lagosTrip({ settlements: [s1, s2, s3] });
+    const result = removeSettlement(group, "s2");
+    expect(result.settlements).toEqual([s1, s3]);
+    expect(result.expenses).toBe(group.expenses);
+    expect(result).toEqual({ ...group, settlements: [s1, s3] });
+  });
+
+  it("does not change the group passed in", () => {
+    const group = lagosTrip({ settlements: [s1, s2] });
+    removeSettlement(group, "s1");
+    expect(group).toEqual(lagosTrip({ settlements: [s1, s2] }));
+  });
+
+  it("leaves an empty list when the last payment is removed", () => {
+    expect(removeSettlement(lagosTrip({ settlements: [s1] }), "s1").settlements).toEqual([]);
+  });
+
+  it("returns the same group for an id that is not there", () => {
+    const group = lagosTrip({ settlements: [s1] });
+    expect(removeSettlement(group, "missing")).toBe(group);
+  });
+
+  it("returns the same group when it has no payments at all", () => {
+    const group = lagosTrip();
+    expect(removeSettlement(group, "s1")).toBe(group);
+  });
+});
+
+describe("sortSettlements", () => {
+  it("puts the newest date first", () => {
+    const older = payment("older", "2026-12-20", "2026-12-24T09:00:00.000Z");
+    const newer = payment("newer", "2026-12-22", "2026-12-21T09:00:00.000Z");
+    expect(sortSettlements([older, newer]).map((s) => s.id)).toEqual(["newer", "older"]);
+  });
+
+  it("breaks ties on the same date by the one recorded last", () => {
+    const first = payment("first", "2026-12-22", "2026-12-22T08:00:00.000Z");
+    const second = payment("second", "2026-12-22", "2026-12-22T10:00:00.000Z");
+    const third = payment("third", "2026-12-21", "2026-12-21T23:00:00.000Z");
+    expect(sortSettlements([first, third, second]).map((s) => s.id)).toEqual([
+      "second",
+      "first",
+      "third",
+    ]);
+  });
+
+  it("returns a new array and leaves the one passed in as it was", () => {
+    const a = payment("a", "2026-12-20", "2026-12-20T09:00:00.000Z");
+    const b = payment("b", "2026-12-22", "2026-12-22T09:00:00.000Z");
+    const input = [a, b];
+    const sorted = sortSettlements(input);
+    expect(sorted).not.toBe(input);
+    expect(input.map((s) => s.id)).toEqual(["a", "b"]);
   });
 });
