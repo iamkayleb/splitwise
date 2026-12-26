@@ -30,6 +30,7 @@ function renderGroupPage(
     onEditExpense?: (groupId: string, expense: Expense) => void;
     onDeleteExpense?: (groupId: string, expenseId: string) => void;
     onRecordPayment?: (groupId: string, settlement: Settlement) => void;
+    onDeletePayment?: (groupId: string, settlementId: string) => void;
     onDeleteGroup?: (groupId: string) => void;
   } = {},
 ) {
@@ -40,6 +41,7 @@ function renderGroupPage(
       onEditExpense={handlers.onEditExpense ?? vi.fn()}
       onDeleteExpense={handlers.onDeleteExpense ?? vi.fn()}
       onRecordPayment={handlers.onRecordPayment ?? vi.fn()}
+      onDeletePayment={handlers.onDeletePayment ?? vi.fn()}
       onDeleteGroup={handlers.onDeleteGroup ?? vi.fn()}
     />,
   );
@@ -1124,6 +1126,136 @@ describe("GroupPage", () => {
     });
   });
 
+  describe("Payments", () => {
+    const payment = (over: Partial<Settlement>): Settlement => ({
+      id: "s1",
+      from: "p3",
+      to: "p1",
+      amountMinor: 100000,
+      date: "2026-12-22",
+      createdAt: "2026-12-22T09:00:00.000Z",
+      ...over,
+    });
+
+    function paymentsRegion() {
+      return screen.getByRole("region", { name: "Payments" });
+    }
+
+    function fillPaymentForm(from: string, to: string, amount: string) {
+      const form = within(paymentsRegion()).getByRole("form", { name: "Record a payment" });
+      fireEvent.change(within(form).getByLabelText("From"), { target: { value: from } });
+      fireEvent.change(within(form).getByLabelText("To"), { target: { value: to } });
+      fireEvent.change(within(form).getByLabelText("Payment Amount"), {
+        target: { value: amount },
+      });
+      fireEvent.click(within(form).getByRole("button", { name: "Record a payment" }));
+    }
+
+    it("says No payments recorded yet when there are none", () => {
+      renderGroupPage(group);
+      expect(within(paymentsRegion()).getByText("No payments recorded yet.")).toBeTruthy();
+      expect(screen.queryByTestId("payments-list")).toBeNull();
+    });
+
+    it("lists recorded payments newest first, each with its date and a delete button", () => {
+      renderGroupPage({
+        ...group,
+        settlements: [
+          payment({ id: "old", amountMinor: 50000, date: "2026-12-20" }),
+          payment({ id: "new", from: "p2", amountMinor: 300000, date: "2026-12-23" }),
+        ],
+      });
+      const list = screen.getByTestId("payments-list");
+      expect(
+        within(list)
+          .getAllByTestId("payment")
+          .map((row) => row.textContent),
+      ).toEqual(["Bayo paid Ada ₦3,000.00", "Chi paid Ada ₦500.00"]);
+      expect(within(list).getByText("23 Dec 2026")).toBeTruthy();
+      expect(
+        within(list)
+          .getAllByRole("button")
+          .map((button) => button.getAttribute("aria-label")),
+      ).toEqual(["Delete payment: Bayo paid Ada", "Delete payment: Chi paid Ada"]);
+      expect(within(paymentsRegion()).queryByText("No payments recorded yet.")).toBeNull();
+    });
+
+    it("records any amount between the two people chosen, and says so", () => {
+      const onRecordPayment = vi.fn<(groupId: string, settlement: Settlement) => void>();
+      renderGroupPage(group, { onRecordPayment });
+      fillPaymentForm("p3", "p1", "1000");
+
+      expect(onRecordPayment).toHaveBeenCalledTimes(1);
+      expect(onRecordPayment.mock.calls[0]?.[0]).toBe("g1");
+      expect(onRecordPayment.mock.calls[0]?.[1]).toMatchObject({
+        from: "p3",
+        to: "p1",
+        amountMinor: 100000,
+      });
+      expect(within(paymentsRegion()).getByText("Recorded: Chi paid Ada ₦1,000.00.")).toBeTruthy();
+      expect((screen.getByLabelText("Payment Amount") as HTMLInputElement).value).toBe("");
+    });
+
+    it("refuses the same person as From and To with recordSettlement's message", () => {
+      const onRecordPayment = vi.fn();
+      renderGroupPage(group, { onRecordPayment });
+      fillPaymentForm("p3", "p3", "1000");
+
+      expect(onRecordPayment).not.toHaveBeenCalled();
+      const alert = within(paymentsRegion()).getByRole("alert");
+      expect(alert.textContent).toBe("Choose two different people.");
+      expect(screen.getByLabelText("From").getAttribute("aria-describedby")).toBe(alert.id);
+    });
+
+    it("refuses an amount that is empty or not a number", () => {
+      const onRecordPayment = vi.fn();
+      renderGroupPage(group, { onRecordPayment });
+      for (const amount of ["", "abc", "0"]) {
+        fillPaymentForm("p3", "p1", amount);
+        expect(within(paymentsRegion()).getByRole("alert").textContent).toBe(
+          "Enter an amount greater than zero.",
+        );
+      }
+      expect(onRecordPayment).not.toHaveBeenCalled();
+    });
+
+    it("says the payment was not recorded when the browser refuses to store it", () => {
+      const onRecordPayment = vi.fn(() => {
+        throw new Error("QuotaExceededError");
+      });
+      renderGroupPage(group, { onRecordPayment });
+      fillPaymentForm("p3", "p1", "1000");
+
+      expect(within(paymentsRegion()).getByRole("alert").textContent).toMatch(
+        /^The payment was not recorded/,
+      );
+      expect(screen.queryByText(/^Recorded:/)).toBeNull();
+    });
+
+    it("deletes a payment, says so, and moves focus to Payments", () => {
+      const onDeletePayment = vi.fn<(groupId: string, settlementId: string) => void>();
+      renderGroupPage({ ...group, settlements: [payment({})] }, { onDeletePayment });
+      fireEvent.click(screen.getByRole("button", { name: "Delete payment: Chi paid Ada" }));
+
+      expect(onDeletePayment).toHaveBeenCalledWith("g1", "s1");
+      expect(within(paymentsRegion()).getByText("Deleted: Chi paid Ada ₦1,000.00.")).toBeTruthy();
+      expect(document.activeElement?.id).toBe("payments-heading");
+    });
+
+    it("says the payment was not deleted when the browser refuses to store the change", () => {
+      const onDeletePayment = vi.fn(() => {
+        throw new Error("QuotaExceededError");
+      });
+      renderGroupPage({ ...group, settlements: [payment({})] }, { onDeletePayment });
+      fireEvent.click(screen.getByRole("button", { name: "Delete payment: Chi paid Ada" }));
+
+      expect(within(paymentsRegion()).getByRole("alert").textContent).toMatch(
+        /^The payment was not deleted/,
+      );
+      expect(screen.queryByText(/^Deleted:/)).toBeNull();
+    });
+  });
+
   describe("Copy summary", () => {
     const withDinner: Group = {
       ...group,
@@ -1195,6 +1327,7 @@ describe("GroupPage", () => {
           onEditExpense={vi.fn()}
           onDeleteExpense={vi.fn()}
           onRecordPayment={vi.fn()}
+          onDeletePayment={vi.fn()}
           onDeleteGroup={vi.fn()}
         />,
       );

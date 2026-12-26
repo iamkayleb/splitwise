@@ -1,5 +1,5 @@
 import { calendarDate } from "./dates";
-import type { Group } from "./groups";
+import type { Group, Settlement } from "./groups";
 
 /** What is recorded: who paid whom, and how much in minor units. */
 export type SettlementDraft = { from: string; to: string; amountMinor: number };
@@ -53,4 +53,32 @@ export function recordSettlement(
       ],
     },
   };
+}
+
+/**
+ * Returns a new group without the payment with this id, leaving the input, its
+ * other payments and its expenses as they were.
+ *
+ * An unknown id returns the group unchanged (the same object), so deleting a
+ * payment another tab already removed is harmless rather than an error.
+ */
+export function removeSettlement(group: Group, settlementId: string): Group {
+  const settlements = group.settlements ?? [];
+  if (!settlements.some((settlement) => settlement.id === settlementId)) return group;
+  return {
+    ...group,
+    settlements: settlements.filter((settlement) => settlement.id !== settlementId),
+  };
+}
+
+/**
+ * The payments as the list shows them: the most recent day first and, within a
+ * day, the one recorded last first. A new array; the one passed in is not changed.
+ */
+export function sortSettlements(settlements: Settlement[]): Settlement[] {
+  // Both are ISO 8601, so comparing the text compares the dates.
+  const newestFirst = (a: string, b: string) => (a < b ? 1 : a > b ? -1 : 0);
+  return [...settlements].sort(
+    (a, b) => newestFirst(a.date, b.date) || newestFirst(a.createdAt, b.createdAt),
+  );
 }
