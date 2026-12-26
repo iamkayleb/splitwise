@@ -137,6 +137,46 @@ function storage(): Storage | null {
   }
 }
 
+/**
+ * The groups list inside a saved `{ "version": 1, "groups": [...] }`, still
+ * unchecked, or `null` when the text is not JSON, is from another version, or
+ * has no groups list.
+ */
+function parseStoredGroups(text: string): unknown[] | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (!isRecord(parsed) || parsed.version !== STORAGE_VERSION) return null;
+  if (!Array.isArray(parsed.groups)) return null;
+  return parsed.groups;
+}
+
+/** The exact text `saveGroups` stores, which is also what a backup file holds. */
+export function serializeGroups(groups: Group[]): string {
+  const data: Stored = { version: STORAGE_VERSION, groups };
+  return JSON.stringify(data);
+}
+
+/**
+ * Reads a backup. All or nothing: `null` unless the text is the stored format
+ * and every group in it is well formed, because restoring part of a backup
+ * would silently lose the rest.
+ */
+export function parseGroupsJson(text: string): Group[] | null {
+  const stored = parseStoredGroups(text);
+  if (stored === null) return null;
+  const groups: Group[] = [];
+  for (const value of stored) {
+    const group = parseGroup(value);
+    if (group === null) return null;
+    groups.push(group);
+  }
+  return groups;
+}
+
 export function loadGroups(): Group[] {
   let raw: string | null;
   try {
@@ -146,17 +186,11 @@ export function loadGroups(): Group[] {
   }
   if (raw === null) return [];
 
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    return [];
-  }
-
-  if (!isRecord(parsed) || parsed.version !== STORAGE_VERSION) return [];
-  if (!Array.isArray(parsed.groups)) return [];
-  // A group that is not the shape this version writes cannot be shown safely.
-  return parsed.groups.map(parseGroup).filter((group): group is Group => group !== null);
+  const stored = parseStoredGroups(raw);
+  if (stored === null) return [];
+  // A group that is not the shape this version writes cannot be shown safely,
+  // but the rest still can: unlike a backup, this is all the person has.
+  return stored.map(parseGroup).filter((group): group is Group => group !== null);
 }
 
 /**
@@ -166,8 +200,7 @@ export function loadGroups(): Group[] {
 export function saveGroups(groups: Group[]): void {
   const target = storage();
   if (!target) throw new Error("This browser is not letting Fairshare save anything.");
-  const data: Stored = { version: STORAGE_VERSION, groups };
-  target.setItem(STORAGE_KEY, JSON.stringify(data));
+  target.setItem(STORAGE_KEY, serializeGroups(groups));
 }
 
 export const LAST_GROUP_KEY = "fairshare:last-group";
