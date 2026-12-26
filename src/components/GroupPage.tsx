@@ -31,7 +31,7 @@ import {
 import { newId } from "../lib/id";
 import { currencySymbol, formatMoney, formatMoneyInput, parseMoney } from "../lib/money";
 import { settleUp, type Payment } from "../lib/settle";
-import { recordSettlement } from "../lib/settlements";
+import { recordSettlement, sortSettlements } from "../lib/settlements";
 import { spendingByPerson } from "../lib/spending";
 import { groupSummary } from "../lib/summary";
 import { GroupNotFound } from "./GroupNotFound";
@@ -71,6 +71,8 @@ type Props = {
   onDeleteExpense: (groupId: string, expenseId: string) => void;
   /** Adds a recorded payment to the group. Throws when the browser refuses to store it. */
   onRecordPayment: (groupId: string, settlement: Settlement) => void;
+  /** Removes a recorded payment from the group. Throws when the browser refuses to store the change. */
+  onDeletePayment: (groupId: string, settlementId: string) => void;
   /** Removes the whole group and goes home. Throws when the browser refuses to store the change. */
   onDeleteGroup: (groupId: string) => void;
 };
@@ -90,6 +92,7 @@ export function GroupPage({
   onEditExpense,
   onDeleteExpense,
   onRecordPayment,
+  onDeletePayment,
   onDeleteGroup,
 }: Props) {
   const [description, setDescription] = useState("");
@@ -115,6 +118,14 @@ export function GroupPage({
   // What the last "Record payment" did, read out because the line it was on goes away.
   const [paymentStatus, setPaymentStatus] = useState("");
   const [paymentError, setPaymentError] = useState<string | null>(null);
+  // The "Record a payment" form: who paid, who was paid, and the amount typed.
+  const [paymentFrom, setPaymentFrom] = useState(() => group?.people[0]?.id ?? "");
+  const [paymentTo, setPaymentTo] = useState(() => group?.people[1]?.id ?? "");
+  const [paymentAmount, setPaymentAmount] = useState("");
+  const [paymentFormError, setPaymentFormError] = useState<string | null>(null);
+  // What the last record or delete in "Payments" did, read out because a deleted row goes away.
+  const [paymentsStatus, setPaymentsStatus] = useState("");
+  const [deletePaymentError, setDeletePaymentError] = useState<string | null>(null);
   const [confirmingGroupDelete, setConfirmingGroupDelete] = useState(false);
   const [deleteGroupError, setDeleteGroupError] = useState<string | null>(null);
   // The summary text last copied, so "Summary copied" disappears once the
@@ -149,6 +160,8 @@ export function GroupPage({
   );
 
   const spending = spendingByPerson(group);
+
+  const recordedPayments = sortSettlements(group.settlements ?? []);
 
   const summary = groupSummary(group);
 
@@ -366,6 +379,55 @@ export function GroupPage({
       setPaymentError(
         "The payment was not recorded: this browser refused to store it. Allow this site to " +
           "store data (it is turned off in some private windows), then record it again.",
+      );
+    }
+  }
+
+  /** "Chi paid Ada ₦1,000.00", as the list and its announcements say it. */
+  function paidText(settlement: Settlement, currency: Group["currency"]): string {
+    const fromName = peopleById.get(settlement.from) ?? "Someone";
+    const toName = peopleById.get(settlement.to) ?? "Someone";
+    return `${fromName} paid ${toName} ${formatMoney(settlement.amountMinor, currency)}`;
+  }
+
+  function submitPayment(event: FormEvent) {
+    event.preventDefault();
+    if (!group) return;
+    setPaymentsStatus("");
+    // Nothing parseable is no amount at all, which `recordSettlement` refuses with its message.
+    const draft = { from: paymentFrom, to: paymentTo, amountMinor: parseMoney(paymentAmount) ?? 0 };
+    const result = recordSettlement(group, draft, newId, new Date());
+    const settlement = result.ok ? result.group.settlements?.at(-1) : undefined;
+    if (!settlement) {
+      setPaymentFormError(result.ok ? null : result.error);
+      return;
+    }
+    try {
+      onRecordPayment(group.id, settlement);
+      setPaymentFormError(null);
+      setPaymentAmount("");
+      setPaymentsStatus(`Recorded: ${paidText(settlement, group.currency)}.`);
+    } catch {
+      setPaymentFormError(
+        "The payment was not recorded: this browser refused to store it. Allow this site to " +
+          "store data (it is turned off in some private windows), then record it again.",
+      );
+    }
+  }
+
+  function deletePayment(settlement: Settlement) {
+    if (!group) return;
+    try {
+      onDeletePayment(group.id, settlement.id);
+      setDeletePaymentError(null);
+      setPaymentsStatus(`Deleted: ${paidText(settlement, group.currency)}.`);
+      // The button that had focus goes away with its row.
+      focusAfterRender.current = "payments-heading";
+    } catch {
+      setPaymentsStatus("");
+      setDeletePaymentError(
+        "The payment was not deleted: this browser refused to store the change. Allow this " +
+          "site to store data (it is turned off in some private windows), then delete it again.",
       );
     }
   }
@@ -609,6 +671,161 @@ export function GroupPage({
             )}
           </div>
         )}
+      </section>
+
+      <section aria-labelledby="payments-heading" className="flex flex-col gap-3">
+        <h2
+          id="payments-heading"
+          tabIndex={-1}
+          className="font-heading text-lg text-ink focus:outline-none"
+        >
+          Payments
+        </h2>
+        {/* Kept on the page while empty, so screen readers announce it when it fills. */}
+        <p aria-live="polite" className="text-ds-sm text-muted empty:sr-only">
+          {paymentsStatus}
+        </p>
+        {deletePaymentError && (
+          <p role="alert" className="rounded-card border border-neg bg-surface p-card text-neg">
+            {deletePaymentError}
+          </p>
+        )}
+        {recordedPayments.length === 0 ? (
+          <div
+            data-testid="payments-empty"
+            className="rounded-card border border-default bg-surface p-card"
+          >
+            <p className="text-ds-base font-semibold text-ink">No payments recorded yet.</p>
+            <p className="mt-1 text-ds-sm text-muted">
+              When someone pays another person back, record it below to update the balances.
+            </p>
+          </div>
+        ) : (
+          <ul
+            data-testid="payments-list"
+            className="divide-y divide-row rounded-card border border-default bg-surface"
+          >
+            {recordedPayments.map((settlement) => {
+              const fromName = peopleById.get(settlement.from) ?? "Someone";
+              const toName = peopleById.get(settlement.to) ?? "Someone";
+              return (
+                <li
+                  key={settlement.id}
+                  className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-card py-3"
+                >
+                  <div className="min-w-0">
+                    <p data-testid="payment" className="break-words text-ds-base text-ink">
+                      <span className="font-semibold">{fromName}</span>{" "}
+                      <span className="text-muted">paid</span>{" "}
+                      <span className="font-semibold">{toName}</span>{" "}
+                      <span className="font-semibold">
+                        {formatMoney(settlement.amountMinor, group.currency)}
+                      </span>
+                    </p>
+                    <p className="text-ds-sm text-muted">
+                      <time dateTime={settlement.date}>{formatCalendarDate(settlement.date)}</time>
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    aria-label={`Delete payment: ${fromName} paid ${toName}`}
+                    onClick={() => deletePayment(settlement)}
+                    className={secondaryLinkClass}
+                  >
+                    Delete
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+
+        <form
+          noValidate
+          onSubmit={submitPayment}
+          aria-labelledby="record-payment-heading"
+          className="flex flex-col gap-4 rounded-card border border-default bg-surface p-card"
+        >
+          <h3 id="record-payment-heading" className="font-heading text-base text-ink">
+            Record a payment
+          </h3>
+          <div className="grid grid-cols-2 gap-3">
+            <div className="space-y-2">
+              <label htmlFor="payment-from" className="block text-ds-sm font-semibold text-ink">
+                From
+              </label>
+              <select
+                id="payment-from"
+                value={paymentFrom}
+                onChange={(e) => setPaymentFrom(e.target.value)}
+                aria-invalid={paymentFormError ? true : undefined}
+                aria-describedby={paymentFormError ? "payment-form-error" : undefined}
+                className={inputClass}
+              >
+                {group.people.map((person) => (
+                  <option key={person.id} value={person.id}>
+                    {person.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="space-y-2">
+              <label htmlFor="payment-to" className="block text-ds-sm font-semibold text-ink">
+                To
+              </label>
+              <select
+                id="payment-to"
+                value={paymentTo}
+                onChange={(e) => setPaymentTo(e.target.value)}
+                aria-invalid={paymentFormError ? true : undefined}
+                aria-describedby={paymentFormError ? "payment-form-error" : undefined}
+                className={inputClass}
+              >
+                {group.people.map((person) => (
+                  <option key={person.id} value={person.id}>
+                    {person.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+          <div className="space-y-2">
+            {/* Named "Payment amount" so it is not mistaken for the expense's "Amount". */}
+            <label htmlFor="payment-amount" className="block text-ds-sm font-semibold text-ink">
+              <span className="sr-only">Payment </span>Amount
+            </label>
+            <div className="relative">
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-y-0 left-3 flex items-center text-base text-muted"
+              >
+                {currencySymbol(group.currency)}
+              </span>
+              <input
+                id="payment-amount"
+                type="text"
+                inputMode="decimal"
+                autoComplete="off"
+                placeholder="0.00"
+                value={paymentAmount}
+                onChange={(e) => setPaymentAmount(e.target.value)}
+                aria-invalid={paymentFormError ? true : undefined}
+                aria-describedby={paymentFormError ? "payment-form-error" : undefined}
+                className={`${inputClass} pl-8`}
+              />
+            </div>
+          </div>
+          <div>
+            <button type="submit" className={primaryButtonClass}>
+              Record a payment
+            </button>
+          </div>
+          {paymentFormError && (
+            <p id="payment-form-error" role="alert" className="text-ds-sm text-neg">
+              {paymentFormError}
+            </p>
+          )}
+        </form>
       </section>
 
       <section
