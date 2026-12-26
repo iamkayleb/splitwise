@@ -154,7 +154,12 @@ export function App() {
   if (route.screen === "person") {
     const group = groups.find((g) => g.id === route.id);
     return (
-      <PersonPage key={`${route.id}/${route.personId}`} group={group} personId={route.personId} />
+      <PersonPage
+        key={`${route.id}/${route.personId}`}
+        group={group}
+        personId={route.personId}
+        onRecordPayment={recordPayment}
+      />
     );
   }
   if (route.screen === "group") {
