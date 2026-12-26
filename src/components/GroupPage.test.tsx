@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { Expense, Group } from "../lib/groups";
+import type { Expense, Group, Settlement } from "../lib/groups";
 import { groupSummary } from "../lib/summary";
 import { GroupPage } from "./GroupPage";
 
@@ -29,6 +29,7 @@ function renderGroupPage(
     onAddExpense?: (groupId: string, expense: Expense) => void;
     onEditExpense?: (groupId: string, expense: Expense) => void;
     onDeleteExpense?: (groupId: string, expenseId: string) => void;
+    onRecordPayment?: (groupId: string, settlement: Settlement) => void;
     onDeleteGroup?: (groupId: string) => void;
   } = {},
 ) {
@@ -38,6 +39,7 @@ function renderGroupPage(
       onAddExpense={handlers.onAddExpense ?? vi.fn()}
       onEditExpense={handlers.onEditExpense ?? vi.fn()}
       onDeleteExpense={handlers.onDeleteExpense ?? vi.fn()}
+      onRecordPayment={handlers.onRecordPayment ?? vi.fn()}
       onDeleteGroup={handlers.onDeleteGroup ?? vi.fn()}
     />,
   );
@@ -165,9 +167,10 @@ describe("GroupPage", () => {
     const settle = screen.getByRole("region", { name: "Settle up" });
     expect(
       within(settle)
-        .getAllByRole("listitem")
+        .getAllByTestId("settle-payment")
         .map((item) => item.textContent),
     ).toEqual(["Chi pays Ada ₦3,000.00", "Bayo pays Ada ₦1,500.00"]);
+    expect(within(settle).getAllByRole("listitem")).toHaveLength(2);
     expect(
       Boolean(balances.compareDocumentPosition(settle) & Node.DOCUMENT_POSITION_FOLLOWING),
     ).toBe(true);
@@ -1046,6 +1049,81 @@ describe("GroupPage", () => {
     });
   });
 
+  describe("recording a payment", () => {
+    const withDinner: Group = {
+      ...group,
+      expenses: [
+        {
+          id: "e1",
+          description: "Dinner",
+          amountMinor: 900000,
+          paidBy: "p1",
+          splitBetween: ["p1", "p2", "p3"],
+          createdAt: "2026-12-20T00:00:00.000Z",
+        },
+      ],
+    };
+
+    it("offers Record payment on each settle-up line, named for who pays whom", () => {
+      renderGroupPage(withDinner);
+      const settle = screen.getByRole("region", { name: "Settle up" });
+      expect(
+        within(settle)
+          .getAllByRole("button", { name: /^Record payment/ })
+          .map((button) => [button.getAttribute("aria-label"), button.textContent]),
+      ).toEqual([
+        ["Record payment: Bayo pays Ada", "Record payment"],
+        ["Record payment: Chi pays Ada", "Record payment"],
+      ]);
+    });
+
+    it("records that line's payment, says so, and moves focus to Settle up", () => {
+      const onRecordPayment = vi.fn<(groupId: string, settlement: Settlement) => void>();
+      renderGroupPage(withDinner, { onRecordPayment });
+      fireEvent.click(screen.getByRole("button", { name: "Record payment: Bayo pays Ada" }));
+
+      expect(onRecordPayment).toHaveBeenCalledTimes(1);
+      expect(onRecordPayment.mock.calls[0]?.[0]).toBe("g1");
+      expect(onRecordPayment.mock.calls[0]?.[1]).toMatchObject({
+        from: "p2",
+        to: "p1",
+        amountMinor: 300000,
+      });
+      expect(screen.getByText("Recorded: Bayo paid Ada ₦3,000.00.")).toBeTruthy();
+      expect(document.activeElement?.id).toBe("settle-up-heading");
+    });
+
+    it("shows the balances, not No expenses yet, when only a recorded payment remains", () => {
+      renderGroupPage({
+        ...group,
+        settlements: [
+          {
+            id: "s1",
+            from: "p2",
+            to: "p1",
+            amountMinor: 300000,
+            date: "2026-12-22",
+            createdAt: "2026-12-22T00:00:00.000Z",
+          },
+        ],
+      });
+      const balances = screen.getByRole("region", { name: "Balances" });
+      expect(within(balances).queryByText("No expenses yet")).toBeNull();
+      expect(within(balances).getByText("is owed ₦3,000.00")).toBeTruthy();
+    });
+
+    it("says the payment was not recorded when the browser refuses to store it", () => {
+      const onRecordPayment = vi.fn(() => {
+        throw new Error("QuotaExceededError");
+      });
+      renderGroupPage(withDinner, { onRecordPayment });
+      fireEvent.click(screen.getByRole("button", { name: "Record payment: Bayo pays Ada" }));
+
+      expect(screen.getByRole("alert").textContent).toMatch(/^The payment was not recorded/);
+      expect(screen.queryByText(/^Recorded:/)).toBeNull();
+    });
+  });
+
   describe("Copy summary", () => {
     const withDinner: Group = {
       ...group,
@@ -1116,6 +1194,7 @@ describe("GroupPage", () => {
           onAddExpense={vi.fn()}
           onEditExpense={vi.fn()}
           onDeleteExpense={vi.fn()}
+          onRecordPayment={vi.fn()}
           onDeleteGroup={vi.fn()}
         />,
       );

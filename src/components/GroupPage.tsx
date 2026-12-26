@@ -21,10 +21,17 @@ import {
   type ExpenseDraftErrors,
   type SplitMode,
 } from "../lib/expenses";
-import { NOTE_MAX_LENGTH, peopleCount, type Expense, type Group } from "../lib/groups";
+import {
+  NOTE_MAX_LENGTH,
+  peopleCount,
+  type Expense,
+  type Group,
+  type Settlement,
+} from "../lib/groups";
 import { newId } from "../lib/id";
 import { currencySymbol, formatMoney, formatMoneyInput, parseMoney } from "../lib/money";
-import { settleUp } from "../lib/settle";
+import { settleUp, type Payment } from "../lib/settle";
+import { recordSettlement } from "../lib/settlements";
 import { spendingByPerson } from "../lib/spending";
 import { groupSummary } from "../lib/summary";
 import { GroupNotFound } from "./GroupNotFound";
@@ -62,6 +69,8 @@ type Props = {
   onEditExpense: (groupId: string, expense: Expense) => void;
   /** Removes the expense from the group. Throws when the browser refuses to store the change. */
   onDeleteExpense: (groupId: string, expenseId: string) => void;
+  /** Adds a recorded payment to the group. Throws when the browser refuses to store it. */
+  onRecordPayment: (groupId: string, settlement: Settlement) => void;
   /** Removes the whole group and goes home. Throws when the browser refuses to store the change. */
   onDeleteGroup: (groupId: string) => void;
 };
@@ -80,6 +89,7 @@ export function GroupPage({
   onAddExpense,
   onEditExpense,
   onDeleteExpense,
+  onRecordPayment,
   onDeleteGroup,
 }: Props) {
   const [description, setDescription] = useState("");
@@ -102,6 +112,9 @@ export function GroupPage({
   // The one expense row asking "Delete this expense?", if any.
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  // What the last "Record payment" did, read out because the line it was on goes away.
+  const [paymentStatus, setPaymentStatus] = useState("");
+  const [paymentError, setPaymentError] = useState<string | null>(null);
   const [confirmingGroupDelete, setConfirmingGroupDelete] = useState(false);
   const [deleteGroupError, setDeleteGroupError] = useState<string | null>(null);
   // The summary text last copied, so "Summary copied" disappears once the
@@ -126,6 +139,9 @@ export function GroupPage({
   if (!group) return <GroupNotFound />;
 
   const peopleById = new Map(group.people.map((person) => [person.id, person.name]));
+  // Balances move with recorded payments too, so a group whose only expense was
+  // deleted after a payment still shows who is owed.
+  const hasActivity = group.expenses.length > 0 || (group.settlements?.length ?? 0) > 0;
   const balances = computeBalances(group);
   const payments = settleUp(
     balances,
@@ -326,6 +342,34 @@ export function GroupPage({
     }
   }
 
+  function recordPayment(payment: Payment) {
+    if (!group) return;
+    const result = recordSettlement(group, payment, newId, new Date());
+    const settlement = result.ok ? result.group.settlements?.at(-1) : undefined;
+    if (!settlement) {
+      setPaymentStatus("");
+      setPaymentError(result.ok ? null : result.error);
+      return;
+    }
+    const fromName = peopleById.get(payment.from) ?? "Someone";
+    const toName = peopleById.get(payment.to) ?? "Someone";
+    try {
+      onRecordPayment(group.id, settlement);
+      setPaymentError(null);
+      setPaymentStatus(
+        `Recorded: ${fromName} paid ${toName} ${formatMoney(payment.amountMinor, group.currency)}.`,
+      );
+      // The line, and the button that had focus, are gone after the next render.
+      focusAfterRender.current = "settle-up-heading";
+    } catch {
+      setPaymentStatus("");
+      setPaymentError(
+        "The payment was not recorded: this browser refused to store it. Allow this site to " +
+          "store data (it is turned off in some private windows), then record it again.",
+      );
+    }
+  }
+
   function askToDeleteGroup() {
     setDeleteGroupError(null);
     setConfirmingGroupDelete(true);
@@ -382,7 +426,7 @@ export function GroupPage({
         <h2 id="balances-heading" className="font-heading text-lg text-ink">
           Balances
         </h2>
-        {group.expenses.length === 0 ? (
+        {!hasActivity ? (
           <div
             data-testid="balances-empty"
             className="rounded-card border border-default bg-surface p-card"
@@ -467,9 +511,22 @@ export function GroupPage({
       )}
 
       <section aria-labelledby="settle-up-heading" className="flex flex-col gap-3">
-        <h2 id="settle-up-heading" className="font-heading text-lg text-ink">
+        <h2
+          id="settle-up-heading"
+          tabIndex={-1}
+          className="font-heading text-lg text-ink focus:outline-none"
+        >
           Settle up
         </h2>
+        {/* Kept on the page while empty, so screen readers announce it when it fills. */}
+        <p aria-live="polite" className="text-ds-sm text-muted empty:sr-only">
+          {paymentStatus}
+        </p>
+        {paymentError && (
+          <p role="alert" className="rounded-card border border-neg bg-surface p-card text-neg">
+            {paymentError}
+          </p>
+        )}
         {payments.length === 0 ? (
           <div
             data-testid="settle-empty"
@@ -477,7 +534,7 @@ export function GroupPage({
           >
             <p className="text-ds-base font-semibold text-ink">Everyone is settled up</p>
             <p className="mt-1 text-ds-sm text-muted">
-              {group.expenses.length === 0
+              {!hasActivity
                 ? "Add an expense below to see who should pay whom."
                 : "All balances are zero, so no payments are needed."}
             </p>
@@ -493,16 +550,29 @@ export function GroupPage({
               return (
                 <li
                   key={`${payment.from}-${payment.to}`}
-                  className="flex items-baseline justify-between gap-4 px-card py-3"
+                  className="flex flex-wrap items-center justify-end gap-x-4 gap-y-2 px-card py-3"
                 >
-                  <span className="min-w-0 break-words text-ds-base text-ink">
-                    <span className="font-semibold">{fromName}</span>{" "}
-                    <span className="text-muted">pays</span>{" "}
-                    <span className="font-semibold">{toName}</span>
-                  </span>{" "}
-                  <span className="shrink-0 text-ds-base font-semibold text-accent">
-                    {formatMoney(payment.amountMinor, group.currency)}
+                  <span
+                    data-testid="settle-payment"
+                    className="flex min-w-0 flex-1 basis-full items-baseline justify-between gap-4"
+                  >
+                    <span className="min-w-0 break-words text-ds-base text-ink">
+                      <span className="font-semibold">{fromName}</span>{" "}
+                      <span className="text-muted">pays</span>{" "}
+                      <span className="font-semibold">{toName}</span>
+                    </span>{" "}
+                    <span className="shrink-0 text-ds-base font-semibold text-accent">
+                      {formatMoney(payment.amountMinor, group.currency)}
+                    </span>
                   </span>
+                  <button
+                    type="button"
+                    aria-label={`Record payment: ${fromName} pays ${toName}`}
+                    onClick={() => recordPayment(payment)}
+                    className={secondaryLinkClass}
+                  >
+                    Record payment
+                  </button>
                 </li>
               );
             })}

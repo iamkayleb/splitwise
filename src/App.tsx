@@ -4,7 +4,7 @@ import { GroupPage } from "./components/GroupPage";
 import { GroupSettings, type SaveOptions } from "./components/GroupSettings";
 import { NewGroup } from "./components/NewGroup";
 import { removeExpense } from "./lib/expenses";
-import { peopleCount, removeGroup, type Expense, type Group } from "./lib/groups";
+import { peopleCount, removeGroup, type Expense, type Group, type Settlement } from "./lib/groups";
 import { formatMoney } from "./lib/money";
 import { loadGroups, loadLastGroupId, saveGroups, saveLastGroupId } from "./lib/storage";
 import { expenseCount, groupTotalMinor } from "./lib/totals";
@@ -110,6 +110,16 @@ export function App() {
     setGroups(next);
   }
 
+  function recordPayment(groupId: string, settlement: Settlement) {
+    const next = loadGroups().map((group) =>
+      group.id === groupId
+        ? { ...group, settlements: [...(group.settlements ?? []), settlement] }
+        : group,
+    );
+    saveGroups(next);
+    setGroups(next);
+  }
+
   function deleteGroup(groupId: string) {
     const next = removeGroup(loadGroups(), groupId);
     saveGroups(next);
@@ -134,6 +144,7 @@ export function App() {
         onAddExpense={addExpense}
         onEditExpense={editExpense}
         onDeleteExpense={deleteExpense}
+        onRecordPayment={recordPayment}
         onDeleteGroup={deleteGroup}
       />
     );
