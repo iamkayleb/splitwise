@@ -1,5 +1,7 @@
+import { computeBalances } from "./balances";
 import { calendarDate } from "./dates";
 import type { Group, Settlement } from "./groups";
+import { settleUp } from "./settle";
 
 /** What is recorded: who paid whom, and how much in minor units. */
 export type SettlementDraft = { from: string; to: string; amountMinor: number };
@@ -52,6 +54,43 @@ export function recordSettlement(
         },
       ],
     },
+  };
+}
+
+/**
+ * Returns a copy of `group` with every payment of its settle-up plan recorded,
+ * so every balance from `computeBalances` is 0 afterwards.
+ *
+ * The plan is the one the group page shows: `settleUp` over the balances, in
+ * the group's people order. The payments are recorded last, in the plan's
+ * order, each with its own id from `newId` and dated the day `now` falls on
+ * where the person is, as `recordSettlement` dates one.
+ *
+ * A group with nothing to settle is returned unchanged (the same object), so
+ * pressing the button twice, or in a tab that is behind, records nothing.
+ */
+export function recordAllSettlements(group: Group, newId: () => string, now: Date): Group {
+  const plan = settleUp(
+    computeBalances(group),
+    group.people.map((person) => person.id),
+  );
+  if (plan.length === 0) return group;
+
+  const date = calendarDate(now);
+  const createdAt = now.toISOString();
+  return {
+    ...group,
+    settlements: [
+      ...(group.settlements ?? []),
+      ...plan.map(({ from, to, amountMinor }) => ({
+        id: newId(),
+        from,
+        to,
+        amountMinor,
+        date,
+        createdAt,
+      })),
+    ],
   };
 }
 

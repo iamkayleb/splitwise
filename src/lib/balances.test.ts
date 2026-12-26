@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { computeBalances } from "./balances";
+import { computeBalances, isSettled } from "./balances";
 import type { Expense, Group, Settlement } from "./groups";
 
 function expense(
@@ -212,5 +212,45 @@ describe("computeBalances", () => {
       expect(balances.get("gone")).toBe(500);
       expect(sum(balances)).toBe(0);
     });
+  });
+});
+
+describe("isSettled", () => {
+  const dinner = expense("dinner", 900000, "ada", ["ada", "bayo", "chi"]);
+
+  it("is false for a group with no expenses", () => {
+    expect(isSettled(lagosTrip([]))).toBe(false);
+  });
+
+  it("is false while anyone still owes", () => {
+    expect(isSettled(lagosTrip([dinner]))).toBe(false);
+  });
+
+  it("is false when only some of the plan has been paid", () => {
+    const group = {
+      ...lagosTrip([dinner]),
+      settlements: [settlement("s1", "bayo", "ada", 300000)],
+    };
+    expect(isSettled(group)).toBe(false);
+  });
+
+  it("is true once every balance is 0", () => {
+    const group = {
+      ...lagosTrip([dinner]),
+      settlements: [
+        settlement("s1", "bayo", "ada", 300000),
+        settlement("s2", "chi", "ada", 300000),
+      ],
+    };
+    expect(isSettled(group)).toBe(true);
+  });
+
+  it("is true for expenses that leave nobody owing, such as one paid for oneself", () => {
+    expect(isSettled(lagosTrip([expense("book", 5000, "ada", ["ada"])]))).toBe(true);
+  });
+
+  it("is false for payments left over after every expense was deleted", () => {
+    const group = { ...lagosTrip([]), settlements: [settlement("s1", "bayo", "ada", 300000)] };
+    expect(isSettled(group)).toBe(false);
   });
 });

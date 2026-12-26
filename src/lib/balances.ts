@@ -41,3 +41,18 @@ export function computeBalances(group: Group): Map<string, number> {
 
   return balances;
 }
+
+/**
+ * Whether the group is done: it has at least one expense and every balance
+ * from `computeBalances` is 0, so the settle-up plan has nothing left in it.
+ *
+ * A group with no expenses is not settled but simply empty, so the home screen
+ * does not call a group nobody has used yet "Settled".
+ */
+export function isSettled(group: Group): boolean {
+  if (group.expenses.length === 0) return false;
+  for (const balance of computeBalances(group).values()) {
+    if (balance !== 0) return false;
+  }
+  return true;
+}

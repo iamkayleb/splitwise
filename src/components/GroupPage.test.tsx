@@ -30,6 +30,7 @@ function renderGroupPage(
     onEditExpense?: (groupId: string, expense: Expense) => void;
     onDeleteExpense?: (groupId: string, expenseId: string) => void;
     onRecordPayment?: (groupId: string, settlement: Settlement) => void;
+    onRecordPayments?: (groupId: string, settlements: Settlement[]) => void;
     onDeletePayment?: (groupId: string, settlementId: string) => void;
     onDeleteGroup?: (groupId: string) => void;
   } = {},
@@ -41,6 +42,7 @@ function renderGroupPage(
       onEditExpense={handlers.onEditExpense ?? vi.fn()}
       onDeleteExpense={handlers.onDeleteExpense ?? vi.fn()}
       onRecordPayment={handlers.onRecordPayment ?? vi.fn()}
+      onRecordPayments={handlers.onRecordPayments ?? vi.fn()}
       onDeletePayment={handlers.onDeletePayment ?? vi.fn()}
       onDeleteGroup={handlers.onDeleteGroup ?? vi.fn()}
     />,
@@ -1126,6 +1128,88 @@ describe("GroupPage", () => {
     });
   });
 
+  describe("recording all payments", () => {
+    const withDinner: Group = {
+      ...group,
+      expenses: [
+        {
+          id: "e1",
+          description: "Dinner",
+          amountMinor: 900000,
+          paidBy: "p1",
+          splitBetween: ["p1", "p2", "p3"],
+          createdAt: "2026-12-20T00:00:00.000Z",
+        },
+      ],
+    };
+
+    it("offers no Record all payments when nobody owes anything", () => {
+      renderGroupPage(group);
+      expect(screen.queryByRole("button", { name: "Record all payments" })).toBeNull();
+    });
+
+    it("asks on the page how many payments and how much, focusing Cancel", () => {
+      renderGroupPage(withDinner);
+      fireEvent.click(screen.getByRole("button", { name: "Record all payments" }));
+
+      const question = screen.getByRole("group", {
+        name: "Record 2 payments totalling ₦6,000.00?",
+      });
+      expect(within(question).getByRole("button", { name: "Record all" })).toBeTruthy();
+      expect(document.activeElement).toBe(within(question).getByRole("button", { name: "Cancel" }));
+    });
+
+    it("records every payment of the plan at once, says so, and moves focus to Settle up", () => {
+      const onRecordPayments = vi.fn<(groupId: string, settlements: Settlement[]) => void>();
+      const onRecordPayment = vi.fn();
+      renderGroupPage(withDinner, { onRecordPayments, onRecordPayment });
+      fireEvent.click(screen.getByRole("button", { name: "Record all payments" }));
+      fireEvent.click(screen.getByRole("button", { name: "Record all" }));
+
+      expect(onRecordPayment).not.toHaveBeenCalled();
+      expect(onRecordPayments).toHaveBeenCalledTimes(1);
+      expect(onRecordPayments.mock.calls[0]?.[0]).toBe("g1");
+      expect(
+        onRecordPayments.mock.calls[0]?.[1].map(({ from, to, amountMinor }) => ({
+          from,
+          to,
+          amountMinor,
+        })),
+      ).toEqual([
+        { from: "p2", to: "p1", amountMinor: 300000 },
+        { from: "p3", to: "p1", amountMinor: 300000 },
+      ]);
+      expect(screen.getByText("Recorded 2 payments.")).toBeTruthy();
+      expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Settle up" }));
+    });
+
+    it("records nothing on Cancel and puts focus back on Record all payments", () => {
+      const onRecordPayments = vi.fn();
+      renderGroupPage(withDinner, { onRecordPayments });
+      fireEvent.click(screen.getByRole("button", { name: "Record all payments" }));
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
+      expect(onRecordPayments).not.toHaveBeenCalled();
+      expect(screen.queryByRole("group", { name: /^Record 2 payments/ })).toBeNull();
+      expect(document.activeElement).toBe(
+        screen.getByRole("button", { name: "Record all payments" }),
+      );
+      expect(screen.getAllByTestId("settle-payment")).toHaveLength(2);
+    });
+
+    it("says the payments were not recorded when the browser refuses to store them", () => {
+      const onRecordPayments = vi.fn(() => {
+        throw new Error("QuotaExceededError");
+      });
+      renderGroupPage(withDinner, { onRecordPayments });
+      fireEvent.click(screen.getByRole("button", { name: "Record all payments" }));
+      fireEvent.click(screen.getByRole("button", { name: "Record all" }));
+
+      expect(screen.getByRole("alert").textContent).toMatch(/^The payments were not recorded/);
+      expect(screen.queryByText(/^Recorded/)).toBeNull();
+    });
+  });
+
   describe("Payments", () => {
     const payment = (over: Partial<Settlement>): Settlement => ({
       id: "s1",
@@ -1327,6 +1411,7 @@ describe("GroupPage", () => {
           onEditExpense={vi.fn()}
           onDeleteExpense={vi.fn()}
           onRecordPayment={vi.fn()}
+          onRecordPayments={vi.fn()}
           onDeletePayment={vi.fn()}
           onDeleteGroup={vi.fn()}
         />,

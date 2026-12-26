@@ -31,7 +31,7 @@ import {
 import { newId } from "../lib/id";
 import { currencySymbol, formatMoney, formatMoneyInput, parseMoney } from "../lib/money";
 import { settleUp, type Payment } from "../lib/settle";
-import { recordSettlement, sortSettlements } from "../lib/settlements";
+import { recordAllSettlements, recordSettlement, sortSettlements } from "../lib/settlements";
 import { spendingByPerson } from "../lib/spending";
 import { groupSummary } from "../lib/summary";
 import { GroupNotFound } from "./GroupNotFound";
@@ -71,6 +71,8 @@ type Props = {
   onDeleteExpense: (groupId: string, expenseId: string) => void;
   /** Adds a recorded payment to the group. Throws when the browser refuses to store it. */
   onRecordPayment: (groupId: string, settlement: Settlement) => void;
+  /** Adds several recorded payments to the group at once. Throws when the browser refuses to store them. */
+  onRecordPayments: (groupId: string, settlements: Settlement[]) => void;
   /** Removes a recorded payment from the group. Throws when the browser refuses to store the change. */
   onDeletePayment: (groupId: string, settlementId: string) => void;
   /** Removes the whole group and goes home. Throws when the browser refuses to store the change. */
@@ -85,6 +87,13 @@ function deleteGroupQuestion(group: Group): string {
   return `Delete ${group.name}${expenses}? This can't be undone.`;
 }
 
+/** "Record 2 payments totalling ₦6,000.00?" */
+function recordAllQuestion(payments: Payment[], currency: Group["currency"]): string {
+  const total = payments.reduce((sum, payment) => sum + payment.amountMinor, 0);
+  const count = payments.length === 1 ? "1 payment" : `${payments.length} payments`;
+  return `Record ${count} totalling ${formatMoney(total, currency)}?`;
+}
+
 /** The `#/groups/<id>` screen: see who is owed and who owes, add an expense, see the expenses. */
 export function GroupPage({
   group,
@@ -92,6 +101,7 @@ export function GroupPage({
   onEditExpense,
   onDeleteExpense,
   onRecordPayment,
+  onRecordPayments,
   onDeletePayment,
   onDeleteGroup,
 }: Props) {
@@ -118,6 +128,7 @@ export function GroupPage({
   // What the last "Record payment" did, read out because the line it was on goes away.
   const [paymentStatus, setPaymentStatus] = useState("");
   const [paymentError, setPaymentError] = useState<string | null>(null);
+  const [confirmingRecordAll, setConfirmingRecordAll] = useState(false);
   // The "Record a payment" form: who paid, who was paid, and the amount typed.
   const [paymentFrom, setPaymentFrom] = useState(() => group?.people[0]?.id ?? "");
   const [paymentTo, setPaymentTo] = useState(() => group?.people[1]?.id ?? "");
@@ -380,6 +391,41 @@ export function GroupPage({
         "The payment was not recorded: this browser refused to store it. Allow this site to " +
           "store data (it is turned off in some private windows), then record it again.",
       );
+    }
+  }
+
+  function askToRecordAll() {
+    setPaymentError(null);
+    setConfirmingRecordAll(true);
+    focusAfterRender.current = "cancel-record-all";
+  }
+
+  function cancelRecordAll() {
+    setConfirmingRecordAll(false);
+    focusAfterRender.current = "record-all-payments";
+  }
+
+  function confirmRecordAll() {
+    if (!group) return;
+    const recorded = group.settlements?.length ?? 0;
+    const added = recordAllSettlements(group, newId, new Date()).settlements?.slice(recorded) ?? [];
+    setConfirmingRecordAll(false);
+    if (added.length === 0) return;
+    try {
+      onRecordPayments(group.id, added);
+      setPaymentError(null);
+      setPaymentStatus(
+        added.length === 1 ? "Recorded 1 payment." : `Recorded ${added.length} payments.`,
+      );
+      // The plan, and the button that had focus, are gone after the next render.
+      focusAfterRender.current = "settle-up-heading";
+    } catch {
+      setPaymentStatus("");
+      setPaymentError(
+        "The payments were not recorded: this browser refused to store them. Allow this site " +
+          "to store data (it is turned off in some private windows), then record them again.",
+      );
+      focusAfterRender.current = "record-all-payments";
     }
   }
 
@@ -647,6 +693,42 @@ export function GroupPage({
             })}
           </ul>
         )}
+        {payments.length > 0 &&
+          (confirmingRecordAll ? (
+            <div
+              role="group"
+              aria-labelledby="confirm-record-all"
+              className="flex flex-col gap-3 rounded-card border border-default bg-surface p-card"
+            >
+              <p id="confirm-record-all" className="text-ds-sm font-semibold text-ink">
+                {recordAllQuestion(payments, group.currency)}
+              </p>
+              <div className="flex gap-2">
+                <button type="button" onClick={confirmRecordAll} className={primaryButtonClass}>
+                  Record all
+                </button>
+                <button
+                  type="button"
+                  id="cancel-record-all"
+                  onClick={cancelRecordAll}
+                  className={secondaryLinkClass}
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div>
+              <button
+                type="button"
+                id="record-all-payments"
+                onClick={askToRecordAll}
+                className={secondaryLinkClass}
+              >
+                Record all payments
+              </button>
+            </div>
+          ))}
         {group.expenses.length > 0 && (
           <div className="flex flex-col gap-3">
             <div className="flex flex-wrap items-center gap-3">
