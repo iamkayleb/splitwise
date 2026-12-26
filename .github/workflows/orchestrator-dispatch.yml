@@ -47,7 +47,7 @@ on:
 
 permissions:
   contents: read
-  issues: write  # the release step adds `status: ready` (see below)
+  issues: write  # the release step adds `status: ready`, the marking step `automerge`
   pull-requests: read
 
 concurrency:
@@ -200,6 +200,30 @@ jobs:
           sys.exit(1 if errors else 0)
           PY
 
+      - name: Mark ready issues for automatic merging
+        # Every issue about to be handed to an agent gets `automerge`, so its PR is born with it
+        # (intake carries the label from issue to PR) and the guarded merger in agents-81 merges
+        # the PR once it is finished, green and unchanged for the review window. It runs before
+        # the dispatch step so the label is on the issue before intake can open the PR.
+        # Off switch: set the repository variable ORCH_AUTOMERGE to false. Per issue: remove the
+        # label from the issue before it is dispatched, or from the PR at any time.
+        if: env.ORCH_DISPATCH_LANE == '1' && vars.ORCH_AUTOMERGE != 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          marked=""
+          for n in $(gh api "repos/${GITHUB_REPOSITORY}/issues?state=open&per_page=100" --jq '
+              .[] | select(.pull_request | not)
+                  | select(any(.labels[]; .name == "status: ready" or .name == "status:ready"))
+                  | select(all(.labels[]; (.name | startswith("agent:")) | not))
+                  | select(all(.labels[]; .name != "automerge"))
+                  | .number'); do
+            gh api -X POST "repos/${GITHUB_REPOSITORY}/issues/${n}/labels" -f "labels[]=automerge" > /dev/null
+            marked="$marked #$n"
+          done
+          echo "Marked for automatic merging:${marked:- none}"
+          echo "Automatic merging: marked${marked:- none}" >> "$GITHUB_STEP_SUMMARY"
       - name: Discover ready issues
         run: python3 src/backlog.py --live > "$RUNNER_TEMP/orchestrator/backlog.out"
 
