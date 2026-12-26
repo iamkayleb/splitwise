@@ -6,8 +6,10 @@ import {
   LAST_GROUP_KEY,
   loadGroups,
   loadLastGroupId,
+  parseGroupsJson,
   saveGroups,
   saveLastGroupId,
+  serializeGroups,
   STORAGE_KEY,
 } from "./storage";
 
@@ -322,6 +324,69 @@ describe("storage", () => {
       throw new Error("QuotaExceededError");
     });
     expect(() => saveGroups([lagos])).toThrow("QuotaExceededError");
+  });
+});
+
+describe("backup", () => {
+  const settled: Group = {
+    ...lagos,
+    expenses: [
+      { ...lagos.expenses[0]!, date: "2026-12-22", category: "Food and drink", note: "Suya" },
+    ],
+    settlements: [
+      {
+        id: "s1",
+        from: "p2",
+        to: "p1",
+        amountMinor: 300000,
+        date: "2026-12-22",
+        createdAt: "2026-12-22T10:00:00.000Z",
+      },
+    ],
+  };
+
+  it("[AC-4] reads back the same groups it serialized", () => {
+    expect(parseGroupsJson(serializeGroups([settled, flat]))).toEqual([settled, flat]);
+  });
+
+  it("[AC-4] reads back an empty backup as no groups, not as a refusal", () => {
+    expect(parseGroupsJson(serializeGroups([]))).toEqual([]);
+  });
+
+  it("[AC-4] serializes exactly what saveGroups stores, so a backup is the stored format", () => {
+    saveGroups([settled, flat]);
+    expect(serializeGroups([settled, flat])).toBe(localStorage.getItem(STORAGE_KEY));
+  });
+
+  it.each(["hello", "{not json", ""])("[AC-4] refuses %j, which is not JSON", (text) => {
+    expect(parseGroupsJson(text)).toBeNull();
+  });
+
+  it.each([2, 0, "1", null, undefined])("[AC-4] refuses a backup of version %j", (version) => {
+    expect(parseGroupsJson(JSON.stringify({ version, groups: [lagos] }))).toBeNull();
+  });
+
+  it.each(["[]", "null", "42", '"hello"', '{"version":1}', '{"version":1,"groups":{}}'])(
+    "[AC-4] refuses %s, which has no groups list",
+    (text) => {
+      expect(parseGroupsJson(text)).toBeNull();
+    },
+  );
+
+  it("[AC-4] refuses the whole backup when one group in it is malformed", () => {
+    const broken = { ...flat, id: "g3", currency: "JPY" };
+    const text = JSON.stringify({ version: 1, groups: [lagos, broken, flat] });
+    expect(parseGroupsJson(text)).toBeNull();
+    // Storage, by contrast, keeps what it can still show.
+    localStorage.setItem(STORAGE_KEY, text);
+    expect(loadGroups()).toEqual([lagos, flat]);
+  });
+
+  it("[AC-4] fills in expenses for a group saved before they existed, as loading does", () => {
+    const legacy = { id: "g1", name: "Lagos trip", currency: "NGN", people: lagos.people };
+    expect(parseGroupsJson(JSON.stringify({ version: 1, groups: [legacy] }))).toEqual([
+      { ...legacy, expenses: [] },
+    ]);
   });
 });
 

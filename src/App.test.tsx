@@ -1,11 +1,13 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { App } from "./App";
-import { loadGroups, saveGroups } from "./lib/storage";
+import type { Group } from "./lib/groups";
+import { loadGroups, saveGroups, serializeGroups } from "./lib/storage";
 
 afterEach(() => {
+  vi.restoreAllMocks();
   cleanup();
   localStorage.clear();
   window.location.hash = "";
@@ -528,5 +530,42 @@ describe("App", () => {
     const forWhom = screen.getByRole("group", { name: "For whom" });
     expect(within(forWhom).queryByRole("checkbox", { name: "Chi" })).toBeNull();
     expect(within(forWhom).getAllByRole("checkbox")).toHaveLength(2);
+  });
+
+  it("says the groups were not restored, and keeps what is here, when the browser refuses to store", async () => {
+    const here: Group = {
+      id: "g1",
+      name: "Flat",
+      currency: "GBP",
+      people: [
+        { id: "p1", name: "Dee" },
+        { id: "p2", name: "Eze" },
+      ],
+      expenses: [],
+    };
+    const backup: Group = { ...here, id: "g2", name: "Lagos trip", currency: "NGN" };
+    saveGroups([here]);
+    render(<App />);
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new Error("QuotaExceededError");
+    });
+
+    const text = serializeGroups([backup]);
+    const file = new File([text], "backup.json", { type: "application/json" });
+    // jsdom's File has no text(); every browser Fairshare supports does.
+    Object.defineProperty(file, "text", { value: () => Promise.resolve(text) });
+    fireEvent.change(screen.getByTestId("restore-file"), { target: { files: [file] } });
+    const confirm = await screen.findByRole("group", {
+      name: "Restore 1 group? This replaces the groups on this phone.",
+    });
+    fireEvent.click(within(confirm).getByRole("button", { name: "Restore" }));
+
+    await waitFor(() =>
+      expect(screen.getByRole("alert").textContent).toMatch(/^Your groups were not restored/),
+    );
+    expect(screen.queryByText(/^Restored/)).toBeNull();
+    expect(within(screen.getByTestId("groups-list")).getByText("Flat")).toBeTruthy();
+    expect(within(screen.getByTestId("groups-list")).queryByText("Lagos trip")).toBeNull();
+    expect(loadGroups()).toEqual([here]);
   });
 });
