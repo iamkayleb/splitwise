@@ -4,6 +4,7 @@ import { CATEGORIES } from "./categories";
 import {
   createExpense,
   expenseDate,
+  filterExpenses,
   removeExpense,
   sortExpenses,
   updateExpense,
@@ -725,5 +726,73 @@ describe("sortExpenses", () => {
 
   it("returns an empty list for no expenses", () => {
     expect(sortExpenses([])).toEqual([]);
+  });
+});
+
+describe("filterExpenses", () => {
+  const expense = (id: string, over: Partial<Expense> = {}): Expense => ({
+    id,
+    description: "Expense",
+    amountMinor: 100,
+    paidBy: "p1",
+    splitBetween: ["p1", "p2"],
+    createdAt: "2026-12-20T00:00:00.000Z",
+    ...over,
+  });
+
+  const taxiOut = expense("e1", { description: "Taxi to airport", category: "Transport" });
+  const dinner = expense("e2", {
+    description: "Dinner",
+    category: "Food and drink",
+    note: "Bayo's birthday",
+  });
+  const taxiHome = expense("e3", { description: "Taxi home", category: "Transport" });
+  const tip = expense("e4", { description: "Tip for the TAXI driver" });
+  const trip = [taxiOut, dinner, taxiHome, tip];
+
+  it("[AC-4] matches the description ignoring case", () => {
+    expect(filterExpenses(trip, { query: "taxi", category: "all" })).toEqual([
+      taxiOut,
+      taxiHome,
+      tip,
+    ]);
+    expect(filterExpenses(trip, { query: "DINNER", category: "all" })).toEqual([dinner]);
+  });
+
+  it("[AC-4] matches the note ignoring case", () => {
+    expect(filterExpenses(trip, { query: "BIRTHday", category: "all" })).toEqual([dinner]);
+  });
+
+  it("[AC-4] keeps only the chosen category, counting an expense without one as Other", () => {
+    expect(filterExpenses(trip, { query: "", category: "Food and drink" })).toEqual([dinner]);
+    expect(filterExpenses(trip, { query: "", category: "Other" })).toEqual([tip]);
+  });
+
+  it("[AC-4] combines the text and the category", () => {
+    expect(filterExpenses(trip, { query: "taxi", category: "Transport" })).toEqual([
+      taxiOut,
+      taxiHome,
+    ]);
+    expect(filterExpenses(trip, { query: "taxi", category: "Food and drink" })).toEqual([]);
+  });
+
+  it("[AC-4] keeps the order the expenses were given in", () => {
+    const reversed = [...trip].reverse();
+    expect(filterExpenses(reversed, { query: "taxi", category: "all" })).toEqual([
+      tip,
+      taxiHome,
+      taxiOut,
+    ]);
+  });
+
+  it("[AC-4] returns everything for an empty or blank query with all", () => {
+    expect(filterExpenses(trip, { query: "", category: "all" })).toEqual(trip);
+    expect(filterExpenses(trip, { query: "   ", category: "all" })).toEqual(trip);
+  });
+
+  it("returns nothing when no expense matches, and leaves the input as it was", () => {
+    const snapshot = structuredClone(trip);
+    expect(filterExpenses(trip, { query: "hotel", category: "all" })).toEqual([]);
+    expect(trip).toEqual(snapshot);
   });
 });

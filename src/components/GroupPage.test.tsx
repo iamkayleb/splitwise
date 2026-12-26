@@ -669,6 +669,92 @@ describe("GroupPage", () => {
     });
   });
 
+  describe("searching expenses", () => {
+    const base = {
+      amountMinor: 600000,
+      paidBy: "p1",
+      splitBetween: ["p1", "p2"],
+      date: "2026-12-22",
+    };
+    const airport: Expense = {
+      ...base,
+      id: "e1",
+      description: "Taxi to airport",
+      category: "Transport",
+      createdAt: "2026-12-22T08:00:00.000Z",
+    };
+    const dinner: Expense = {
+      ...base,
+      id: "e2",
+      description: "Dinner",
+      category: "Food and drink",
+      note: "Bayo's birthday",
+      paidBy: "p2",
+      createdAt: "2026-12-22T09:00:00.000Z",
+    };
+    const home: Expense = {
+      ...base,
+      id: "e3",
+      description: "Taxi home",
+      category: "Transport",
+      createdAt: "2026-12-22T10:00:00.000Z",
+    };
+    const trip: Group = { ...group, expenses: [airport, dinner, home] };
+
+    function shownDescriptions() {
+      return within(screen.getByTestId("expenses-list"))
+        .getAllByRole("listitem")
+        .map((row) => row.querySelector("p")?.textContent);
+    }
+
+    it("offers no search while the group has no expenses", () => {
+      renderGroupPage(group);
+      expect(screen.queryByLabelText("Search expenses")).toBeNull();
+      expect(screen.queryByLabelText("Filter by category")).toBeNull();
+    });
+
+    it("shows only expenses whose description or note contains the search, ignoring case", () => {
+      renderGroupPage(trip);
+      const search = screen.getByLabelText("Search expenses");
+
+      fireEvent.change(search, { target: { value: "TAXI" } });
+      expect(shownDescriptions()).toEqual(["Taxi home", "Taxi to airport"]);
+
+      fireEvent.change(search, { target: { value: "birthday" } });
+      expect(shownDescriptions()).toEqual(["Dinner"]);
+    });
+
+    it("filters by category without changing the balances", () => {
+      renderGroupPage(trip);
+      const balancesBefore = screen.getByTestId("balances-list").textContent;
+
+      fireEvent.change(screen.getByLabelText("Filter by category"), {
+        target: { value: "Food and drink" },
+      });
+
+      expect(shownDescriptions()).toEqual(["Dinner"]);
+      expect(screen.getByTestId("balances-list").textContent).toBe(balancesBefore);
+    });
+
+    it("says when nothing matches, and Clear search resets both and returns focus", () => {
+      renderGroupPage(trip);
+      const search = screen.getByLabelText("Search expenses") as HTMLInputElement;
+      const filter = screen.getByLabelText("Filter by category") as HTMLSelectElement;
+      fireEvent.change(filter, { target: { value: "Transport" } });
+      fireEvent.change(search, { target: { value: "hotel" } });
+
+      expect(screen.queryByTestId("expenses-list")).toBeNull();
+      expect(screen.getByText("No expenses match.")).toBeTruthy();
+
+      fireEvent.click(screen.getByRole("button", { name: "Clear search" }));
+
+      expect(search.value).toBe("");
+      expect(filter.value).toBe("all");
+      expect(shownDescriptions()).toEqual(["Taxi home", "Dinner", "Taxi to airport"]);
+      expect(document.activeElement).toBe(search);
+    });
+  });
+
   describe("editing an expense", () => {
     const withTwo: Group = {
       ...group,

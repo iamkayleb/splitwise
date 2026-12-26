@@ -28,25 +28,25 @@ test('[AC-1] "Taxi" ₦3,000 added as Transport shows Transport on its row and w
 
   await page.getByLabel("Description").fill("Taxi");
   await page.getByLabel("Amount", { exact: true }).fill("3000");
-  await page.getByLabel("Category").selectOption("Transport");
+  await page.getByLabel("Category", { exact: true }).selectOption("Transport");
   await page.getByRole("button", { name: "Add expense" }).click();
 
   await expect(row(page, "Taxi")).toContainText("Transport");
   await expect(row(page, "Taxi")).toContainText("₦3,000.00");
-  await expect(page.getByLabel("Category")).toHaveValue("Other");
+  await expect(page.getByLabel("Category", { exact: true })).toHaveValue("Other");
 
   await page.reload();
   await expect(row(page, "Taxi")).toContainText("Transport");
 
   await page.getByRole("button", { name: "Edit Taxi" }).click();
   await expect(page.getByRole("heading", { level: 2, name: "Edit expense" })).toBeVisible();
-  await expect(page.getByLabel("Category")).toHaveValue("Transport");
+  await expect(page.getByLabel("Category", { exact: true })).toHaveValue("Transport");
 });
 
 test('[AC-2] an expense added without choosing a category shows "Other"', async ({ page }) => {
   await createLagosTrip(page);
 
-  await expect(page.getByLabel("Category")).toHaveValue("Other");
+  await expect(page.getByLabel("Category", { exact: true })).toHaveValue("Other");
   await page.getByLabel("Description").fill("Dinner");
   await page.getByLabel("Amount", { exact: true }).fill("9000");
   await page.getByRole("button", { name: "Add expense" }).click();
