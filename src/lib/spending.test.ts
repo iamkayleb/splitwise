@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 
 import { computeBalances } from "./balances";
-import type { Expense, Group } from "./groups";
-import { spendingByPerson } from "./spending";
+import type { Expense, Group, Settlement } from "./groups";
+import { personSummary, spendingByPerson } from "./spending";
 import { groupTotalMinor } from "./totals";
 
 function expense(
@@ -151,5 +151,108 @@ describe("spendingByPerson", () => {
       shareMinor: 0,
     });
     expectConsistent(group);
+  });
+});
+
+function payment(id: string, from: string, to: string, amountMinor: number): Settlement {
+  return { id, from, to, amountMinor, date: "2026-12-21", createdAt: "2026-12-21T00:00:00.000Z" };
+}
+
+/** Checks every person's summary adds back up to their balance from `computeBalances`. */
+function expectSummariesAddUp(group: Group) {
+  const balances = computeBalances(group);
+  for (const person of group.people) {
+    const summary = personSummary(group, person.id);
+    expect(summary).not.toBeNull();
+    const { paidMinor, shareMinor, sentMinor, receivedMinor, balanceMinor } = summary!;
+    expect(balanceMinor).toBe(balances.get(person.id));
+    expect(paidMinor - shareMinor + sentMinor - receivedMinor).toBe(balanceMinor);
+  }
+}
+
+describe("personSummary", () => {
+  const dinnerAndTaxi = () => [
+    expense("dinner", 900000, "ada", ["ada", "bayo", "chi"]),
+    expense("taxi", 300000, "bayo", ["bayo", "chi"]),
+  ];
+
+  it("[AC-4] gives Chi's paid, share and balance with no payments recorded", () => {
+    const group = lagosTrip(dinnerAndTaxi());
+    expect(personSummary(group, "chi")).toEqual({
+      paidMinor: 0,
+      shareMinor: 450000,
+      sentMinor: 0,
+      receivedMinor: 0,
+      balanceMinor: -450000,
+    });
+    expectSummariesAddUp(group);
+  });
+
+  it("[AC-4] counts a recorded payment as sent by the payer and received by the payee", () => {
+    const group: Group = {
+      ...lagosTrip(dinnerAndTaxi()),
+      settlements: [payment("p1", "chi", "ada", 450000)],
+    };
+    expect(personSummary(group, "chi")).toEqual({
+      paidMinor: 0,
+      shareMinor: 450000,
+      sentMinor: 450000,
+      receivedMinor: 0,
+      balanceMinor: 0,
+    });
+    expect(personSummary(group, "ada")).toEqual({
+      paidMinor: 900000,
+      shareMinor: 300000,
+      sentMinor: 0,
+      receivedMinor: 450000,
+      balanceMinor: 150000,
+    });
+    expectSummariesAddUp(group);
+  });
+
+  it("[AC-4] adds up for every person across mixed expenses and payments both ways", () => {
+    const expenses = [
+      expense("a", 1001, "ada", ["ada", "bayo", "chi", "dayo"]),
+      expense("b", 777, "bayo", ["chi", "dayo"]),
+      expense("c", 50000, "chi", ["ada", "chi"], { ada: 12345, chi: 37655 }),
+      expense("d", 1, "dayo", ["ada", "bayo", "chi"]),
+    ];
+    expectSummariesAddUp(lagosTrip(expenses, ["Dayo"]));
+    expectSummariesAddUp({
+      ...lagosTrip(expenses, ["Dayo"]),
+      settlements: [
+        payment("p1", "bayo", "ada", 300),
+        payment("p2", "ada", "bayo", 120),
+        payment("p3", "dayo", "chi", 9999),
+        payment("p4", "dayo", "chi", 1),
+      ],
+    });
+  });
+
+  it("[AC-4] treats a group saved before payments existed the same as one with none", () => {
+    const group = lagosTrip(dinnerAndTaxi());
+    expect(personSummary({ ...group, settlements: [] }, "bayo")).toEqual(
+      personSummary(group, "bayo"),
+    );
+  });
+
+  it("[AC-4] gives null for an id no one in the group has", () => {
+    expect(personSummary(lagosTrip(dinnerAndTaxi()), "nobody")).toBeNull();
+  });
+
+  it("gives null for an id an expense still names after the person was removed", () => {
+    expect(
+      personSummary(lagosTrip([expense("x", 900, "ada", ["ada", "gone"])]), "gone"),
+    ).toBeNull();
+  });
+
+  it("gives zeroes for a person in no expense or payment", () => {
+    expect(personSummary(lagosTrip([], ["Dayo"]), "dayo")).toEqual({
+      paidMinor: 0,
+      shareMinor: 0,
+      sentMinor: 0,
+      receivedMinor: 0,
+      balanceMinor: 0,
+    });
   });
 });
