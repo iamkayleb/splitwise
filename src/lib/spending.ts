@@ -1,5 +1,6 @@
 import { computeBalances } from "./balances";
-import type { Group } from "./groups";
+import { sortExpenses } from "./expenses";
+import type { Expense, Group } from "./groups";
 import { expenseShares } from "./split";
 
 export type PersonSpending = { personId: string; paidMinor: number; shareMinor: number };
@@ -83,4 +84,32 @@ export function personSummary(group: Group, personId: string): PersonSummary | n
     receivedMinor,
     balanceMinor: computeBalances(group).get(personId) ?? 0,
   };
+}
+
+export type PersonExpense = { expense: Expense; paidMinor: number; shareMinor: number };
+
+/**
+ * The expenses a person was part of, as the expense list orders them (most
+ * recent first), each with what that person paid towards it and their share
+ * of it in minor units. Part of means they paid for it or it was split
+ * between them and others, so a payer outside the split is listed with a
+ * share of 0.
+ *
+ * An expense split between nobody is left out, as `spendingByPerson` and
+ * `computeBalances` leave it out, so the shares listed add up to the
+ * person's `shareMinor` and what they paid adds up to their `paidMinor`.
+ */
+export function personExpenses(group: Group, personId: string): PersonExpense[] {
+  const listed: PersonExpense[] = [];
+  for (const expense of sortExpenses(group.expenses)) {
+    if (expense.splitBetween.length === 0) continue;
+    const paid = expense.paidBy === personId;
+    if (!paid && !expense.splitBetween.includes(personId)) continue;
+    listed.push({
+      expense,
+      paidMinor: paid ? expense.amountMinor : 0,
+      shareMinor: expenseShares(expense).get(personId) ?? 0,
+    });
+  }
+  return listed;
 }

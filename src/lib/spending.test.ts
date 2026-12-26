@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { computeBalances } from "./balances";
 import type { Expense, Group, Settlement } from "./groups";
-import { personSummary, spendingByPerson } from "./spending";
+import { personExpenses, personSummary, spendingByPerson } from "./spending";
 import { groupTotalMinor } from "./totals";
 
 function expense(
@@ -254,5 +254,64 @@ describe("personSummary", () => {
       receivedMinor: 0,
       balanceMinor: 0,
     });
+  });
+});
+
+describe("personExpenses", () => {
+  const at = (e: Expense, createdAt: string): Expense => ({ ...e, createdAt });
+
+  it("lists Chi's expenses newest first, each with Chi's share", () => {
+    const group = lagosTrip([
+      at(expense("dinner", 900000, "ada", ["ada", "bayo", "chi"]), "2026-12-20T00:00:00.000Z"),
+      at(expense("taxi", 300000, "bayo", ["bayo", "chi"]), "2026-12-20T00:01:00.000Z"),
+    ]);
+    expect(
+      personExpenses(group, "chi").map(({ expense, paidMinor, shareMinor }) => [
+        expense.id,
+        paidMinor,
+        shareMinor,
+      ]),
+    ).toEqual([
+      ["taxi", 0, 150000],
+      ["dinner", 0, 300000],
+    ]);
+  });
+
+  it("leaves out expenses the person neither paid for nor shared", () => {
+    const group = lagosTrip([expense("taxi", 300000, "bayo", ["bayo", "chi"])]);
+    expect(personExpenses(group, "ada")).toEqual([]);
+  });
+
+  it("lists an expense the person paid for outside the split, with a share of 0", () => {
+    const group = lagosTrip([expense("taxi", 300000, "ada", ["bayo", "chi"])]);
+    expect(personExpenses(group, "ada")).toEqual([
+      { expense: group.expenses[0], paidMinor: 300000, shareMinor: 0 },
+    ]);
+  });
+
+  it("uses exact shares and leaves out an expense split between nobody", () => {
+    const group = lagosTrip([
+      expense("x", 900, "ada", []),
+      expense("c", 50000, "chi", ["ada", "chi"], { ada: 12345, chi: 37655 }),
+    ]);
+    expect(personExpenses(group, "ada").map((entry) => entry.shareMinor)).toEqual([12345]);
+  });
+
+  it("adds up to the person's paid and share totals", () => {
+    const group = lagosTrip(
+      [
+        expense("a", 1001, "ada", ["ada", "bayo", "chi", "dayo"]),
+        expense("b", 777, "bayo", ["chi", "dayo"]),
+        expense("c", 50000, "chi", ["ada", "chi"], { ada: 12345, chi: 37655 }),
+        expense("d", 1, "dayo", ["ada", "bayo", "chi"]),
+      ],
+      ["Dayo"],
+    );
+    for (const person of group.people) {
+      const listed = personExpenses(group, person.id);
+      const summary = personSummary(group, person.id)!;
+      expect(listed.reduce((sum, entry) => sum + entry.paidMinor, 0)).toBe(summary.paidMinor);
+      expect(listed.reduce((sum, entry) => sum + entry.shareMinor, 0)).toBe(summary.shareMinor);
+    }
   });
 });
