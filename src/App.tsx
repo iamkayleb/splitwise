@@ -4,6 +4,7 @@ import { GroupPage } from "./components/GroupPage";
 import { GroupSettings, type SaveOptions } from "./components/GroupSettings";
 import { NewGroup } from "./components/NewGroup";
 import { PersonPage } from "./components/PersonPage";
+import { isSettled } from "./lib/balances";
 import { removeExpense } from "./lib/expenses";
 import { peopleCount, removeGroup, type Expense, type Group, type Settlement } from "./lib/groups";
 import { formatMoney } from "./lib/money";
@@ -128,6 +129,16 @@ export function App() {
     setGroups(next);
   }
 
+  function recordPayments(groupId: string, settlements: Settlement[]) {
+    const next = loadGroups().map((group) =>
+      group.id === groupId
+        ? { ...group, settlements: [...(group.settlements ?? []), ...settlements] }
+        : group,
+    );
+    saveGroups(next);
+    setGroups(next);
+  }
+
   function deletePayment(groupId: string, settlementId: string) {
     const next = loadGroups().map((group) =>
       group.id === groupId ? removeSettlement(group, settlementId) : group,
@@ -167,6 +178,7 @@ export function App() {
         onEditExpense={editExpense}
         onDeleteExpense={deleteExpense}
         onRecordPayment={recordPayment}
+        onRecordPayments={recordPayments}
         onDeletePayment={deletePayment}
         onDeleteGroup={deleteGroup}
       />
@@ -263,7 +275,19 @@ function Home({ groups }: { groups: Group[] }) {
                   }
                 >
                   <div className="min-w-0">
-                    <p className="break-words text-ds-base font-semibold text-ink">{group.name}</p>
+                    <p className="flex flex-wrap items-baseline gap-x-2">
+                      <span className="min-w-0 break-words text-ds-base font-semibold text-ink">
+                        {group.name}
+                      </span>
+                      {isSettled(group) && (
+                        <span
+                          data-testid="settled-tag"
+                          className="rounded-btn border border-default px-2 text-ds-xs font-semibold text-pos"
+                        >
+                          Settled
+                        </span>
+                      )}
+                    </p>
                     <p className="text-ds-sm text-muted">
                       <span>{peopleCount(group.people.length)}</span>
                       <span aria-hidden="true"> · </span>

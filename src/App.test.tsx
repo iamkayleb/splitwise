@@ -113,6 +113,58 @@ describe("App", () => {
     expect(items[1]?.textContent).toContain("1 expense");
   });
 
+  it("records all payments in one save and tags the group Settled on the home list", () => {
+    saveGroups([
+      {
+        id: "g1",
+        name: "Lagos trip",
+        currency: "NGN",
+        people: [
+          { id: "p1", name: "Ada" },
+          { id: "p2", name: "Bayo" },
+          { id: "p3", name: "Chi" },
+        ],
+        expenses: [
+          {
+            id: "e1",
+            description: "Dinner",
+            amountMinor: 900000,
+            paidBy: "p1",
+            splitBetween: ["p1", "p2", "p3"],
+            createdAt: "2026-12-20T00:00:00.000Z",
+          },
+        ],
+      },
+      {
+        id: "g2",
+        name: "Flat",
+        currency: "GBP",
+        people: [
+          { id: "p4", name: "Dee" },
+          { id: "p5", name: "Eze" },
+        ],
+        expenses: [],
+      },
+    ]);
+    render(<App />);
+    expect(screen.queryByTestId("settled-tag")).toBeNull();
+
+    goTo("#/groups/g1");
+    fireEvent.click(screen.getByRole("button", { name: "Record all payments" }));
+    fireEvent.click(screen.getByRole("button", { name: "Record all" }));
+    expect(
+      loadGroups()[0]?.settlements?.map(({ from, to, amountMinor }) => [from, to, amountMinor]),
+    ).toEqual([
+      ["p2", "p1", 300000],
+      ["p3", "p1", 300000],
+    ]);
+
+    goTo("#/");
+    const items = screen.getByTestId("groups-list").querySelectorAll("li");
+    expect(within(items[0] as HTMLElement).getByTestId("settled-tag").textContent).toBe("Settled");
+    expect(within(items[1] as HTMLElement).queryByTestId("settled-tag")).toBeNull();
+  });
+
   it("opens a group page from #/groups/<id> and shows Group not found for an unknown id", () => {
     saveGroups([
       {

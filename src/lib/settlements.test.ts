@@ -1,7 +1,13 @@
 import { describe, expect, it } from "vitest";
 
-import type { Group, Settlement } from "./groups";
-import { recordSettlement, removeSettlement, sortSettlements } from "./settlements";
+import { computeBalances } from "./balances";
+import type { Expense, Group, Settlement } from "./groups";
+import {
+  recordAllSettlements,
+  recordSettlement,
+  removeSettlement,
+  sortSettlements,
+} from "./settlements";
 
 const lagosTrip = (over: Partial<Group> = {}): Group => ({
   id: "g1",
@@ -101,6 +107,131 @@ describe("recordSettlement", () => {
         error: "Choose people in this group.",
       });
     }
+  });
+});
+
+/** Hands out "s1", "s2", … so each recorded payment's id is predictable. */
+const counter = () => {
+  let n = 0;
+  return () => `s${++n}`;
+};
+
+const groupOf = (names: string[], expenses: Expense[], settlements?: Settlement[]): Group => ({
+  id: "g1",
+  name: "Trip",
+  currency: "NGN",
+  people: names.map((name) => ({ id: name.toLowerCase(), name })),
+  expenses,
+  ...(settlements ? { settlements } : {}),
+});
+
+const spent = (
+  id: string,
+  amountMinor: number,
+  paidBy: string,
+  splitBetween: string[],
+  shares?: Record<string, number>,
+): Expense => ({
+  id,
+  description: id,
+  amountMinor,
+  paidBy,
+  splitBetween,
+  ...(shares ? { shares } : {}),
+  createdAt: "2026-12-20T00:00:00.000Z",
+});
+
+const allZero = (group: Group) => [...computeBalances(group).values()].every((b) => b === 0);
+
+describe("recordAllSettlements", () => {
+  it("[AC-4] records the Lagos trip plan, dated today, so Bayo and Chi have paid Ada", () => {
+    const group = lagosTrip();
+    const settled = recordAllSettlements(group, counter(), now);
+    expect(settled).toEqual({
+      ...group,
+      settlements: [
+        {
+          id: "s1",
+          from: "bayo",
+          to: "ada",
+          amountMinor: 300000,
+          date: "2026-12-22",
+          createdAt: now.toISOString(),
+        },
+        {
+          id: "s2",
+          from: "chi",
+          to: "ada",
+          amountMinor: 300000,
+          date: "2026-12-22",
+          createdAt: now.toISOString(),
+        },
+      ],
+    });
+    expect(allZero(settled)).toBe(true);
+    // The input is left as it was.
+    expect(group.settlements).toBeUndefined();
+  });
+
+  it("[AC-4] brings every balance to 0 in a group of 2", () => {
+    const group = groupOf(["Ada", "Bayo"], [spent("e1", 1001, "ada", ["ada", "bayo"])]);
+    const settled = recordAllSettlements(group, counter(), now);
+    expect(settled.settlements).toHaveLength(1);
+    expect(allZero(settled)).toBe(true);
+  });
+
+  it("[AC-4] brings every balance to 0 in a group of 3 with an uneven split", () => {
+    const group = groupOf(
+      ["Ada", "Bayo", "Chi"],
+      [
+        spent("e1", 1000, "ada", ["ada", "bayo", "chi"]),
+        spent("e2", 2500, "bayo", ["ada", "chi"], { ada: 700, chi: 1800 }),
+      ],
+    );
+    const settled = recordAllSettlements(group, counter(), now);
+    expect(allZero(settled)).toBe(true);
+  });
+
+  it("[AC-4] brings every balance to 0 in a group of 6 with uneven splits", () => {
+    const people = ["Ada", "Bayo", "Chi", "Dayo", "Emeka", "Funmi"];
+    const ids = people.map((name) => name.toLowerCase());
+    const group = groupOf(
+      people,
+      [
+        spent("e1", 100_001, "ada", ids),
+        spent("e2", 33_333, "bayo", ["chi", "dayo", "emeka"]),
+        spent("e3", 12_000, "funmi", ["ada", "funmi"], { ada: 9_999, funmi: 2_001 }),
+        spent("e4", 7, "emeka", ids),
+      ],
+      [
+        {
+          id: "s0",
+          from: "chi",
+          to: "ada",
+          amountMinor: 5_000,
+          date: "2026-12-21",
+          createdAt: "x",
+        },
+      ],
+    );
+    const settled = recordAllSettlements(group, counter(), now);
+    expect(allZero(settled)).toBe(true);
+    // The payment recorded before is kept, first.
+    expect(settled.settlements?.[0]?.id).toBe("s0");
+    expect(new Set(settled.settlements?.map((s) => s.id)).size).toBe(settled.settlements?.length);
+  });
+
+  it("[AC-4] returns a group that is already settled unchanged", () => {
+    const settled = recordAllSettlements(lagosTrip(), counter(), now);
+    const newId = () => {
+      throw new Error("no payment should be recorded");
+    };
+    expect(recordAllSettlements(settled, newId, now)).toBe(settled);
+  });
+
+  it("returns a group with no expenses unchanged", () => {
+    const group = lagosTrip({ expenses: [] });
+    expect(recordAllSettlements(group, counter(), now)).toBe(group);
   });
 });
 
