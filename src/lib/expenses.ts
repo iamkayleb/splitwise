@@ -1,4 +1,4 @@
-import { isCategory, type Category } from "./categories";
+import { expenseCategory, isCategory, type Category } from "./categories";
 import { isCalendarDate } from "./dates";
 import { NOTE_MAX_LENGTH, type Expense, type Group } from "./groups";
 import { formatMoney, parseMoney } from "./money";
@@ -332,5 +332,26 @@ export function sortExpenses(expenses: Expense[]): Expense[] {
   const newestFirst = (a: string, b: string) => (a < b ? 1 : a > b ? -1 : 0);
   return [...expenses].sort(
     (a, b) => newestFirst(expenseDate(a), expenseDate(b)) || newestFirst(a.createdAt, b.createdAt),
+  );
+}
+
+/** What the expense list is narrowed to: text to look for, and one category or all of them. */
+export type ExpenseFilter = { query: string; category: Category | "all" };
+
+/**
+ * The expenses that match `filter`, in the order they were given. An expense
+ * matches when its description or note contains the query, ignoring case and
+ * the spaces around the query, and it is in the chosen category (an expense
+ * saved before categories existed counts as "Other"). An empty query with
+ * "all" keeps everything. A new array; the one passed in is not changed.
+ */
+export function filterExpenses(expenses: Expense[], filter: ExpenseFilter): Expense[] {
+  const query = filter.query.trim().toLowerCase();
+  return expenses.filter(
+    (expense) =>
+      (filter.category === "all" || expenseCategory(expense) === filter.category) &&
+      (!query ||
+        expense.description.toLowerCase().includes(query) ||
+        (expense.note ?? "").toLowerCase().includes(query)),
   );
 }
