@@ -1,11 +1,18 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 
 import { computeBalances } from "../lib/balances";
-import { CATEGORIES, DEFAULT_CATEGORY, expenseCategory } from "../lib/categories";
+import {
+  CATEGORIES,
+  DEFAULT_CATEGORY,
+  expenseCategory,
+  isCategory,
+  type Category,
+} from "../lib/categories";
 import { calendarDate, formatCalendarDate } from "../lib/dates";
 import {
   createExpense,
   expenseDate,
+  filterExpenses,
   formatPercentage,
   parsePercentage,
   parseShares,
@@ -102,6 +109,10 @@ export function GroupPage({
   const [copiedSummary, setCopiedSummary] = useState<string | null>(null);
   // True when the clipboard could not be used and the summary is shown instead.
   const [copyFailed, setCopyFailed] = useState(false);
+  // What the expense list is narrowed to. Only the list: balances, settle-up
+  // and totals always use every expense.
+  const [searchQuery, setSearchQuery] = useState("");
+  const [categoryFilter, setCategoryFilter] = useState<Category | "all">("all");
   // Where focus goes once the next render has put that element on the page,
   // because the delete controls it moves between replace one another.
   const focusAfterRender = useRef<string | null>(null);
@@ -124,6 +135,18 @@ export function GroupPage({
   const spending = spendingByPerson(group);
 
   const summary = groupSummary(group);
+
+  const shownExpenses = filterExpenses(sortExpenses(group.expenses), {
+    query: searchQuery,
+    category: categoryFilter,
+  });
+
+  function clearSearch() {
+    setSearchQuery("");
+    setCategoryFilter("all");
+    // The "Clear search" button goes away, so focus returns to the search field.
+    focusAfterRender.current = "expense-search";
+  }
 
   // Ticked people in the group's order, which is the order their parts are listed in.
   const splitPeople = group.people.filter((person) => splitBetween.includes(person.id));
@@ -887,6 +910,46 @@ export function GroupPage({
             {deleteError}
           </p>
         )}
+        {group.expenses.length > 0 && (
+          <div role="search" aria-label="Expenses" className="grid grid-cols-2 gap-3">
+            <div className="space-y-2">
+              <label htmlFor="expense-search" className="block text-ds-sm font-semibold text-ink">
+                Search expenses
+              </label>
+              <input
+                id="expense-search"
+                type="search"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                autoComplete="off"
+                className={inputClass}
+              />
+            </div>
+            <div className="space-y-2">
+              <label
+                htmlFor="expense-category-filter"
+                className="block text-ds-sm font-semibold text-ink"
+              >
+                Filter by category
+              </label>
+              <select
+                id="expense-category-filter"
+                value={categoryFilter}
+                onChange={(e) =>
+                  setCategoryFilter(isCategory(e.target.value) ? e.target.value : "all")
+                }
+                className={inputClass}
+              >
+                <option value="all">All categories</option>
+                {CATEGORIES.map((name) => (
+                  <option key={name} value={name}>
+                    {name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+        )}
         {group.expenses.length === 0 ? (
           <div
             data-testid="expenses-empty"
@@ -897,12 +960,27 @@ export function GroupPage({
               Add the first expense above to record who paid and who it was for.
             </p>
           </div>
+        ) : shownExpenses.length === 0 ? (
+          <div
+            data-testid="expenses-no-match"
+            className="flex flex-col items-start gap-3 rounded-card border border-default bg-surface p-card"
+          >
+            <div>
+              <p className="text-ds-base font-semibold text-ink">No expenses match.</p>
+              <p className="mt-1 text-ds-sm text-muted">
+                Try other words or another category, or clear the search to see every expense.
+              </p>
+            </div>
+            <button type="button" onClick={clearSearch} className={secondaryLinkClass}>
+              Clear search
+            </button>
+          </div>
         ) : (
           <ul
             data-testid="expenses-list"
             className="divide-y divide-row rounded-card border border-default bg-surface"
           >
-            {sortExpenses(group.expenses).map((expense) => {
+            {shownExpenses.map((expense) => {
               const day = expenseDate(expense);
               const payerName = peopleById.get(expense.paidBy) ?? "Someone";
               const splitNames = expense.splitBetween
