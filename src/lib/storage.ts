@@ -1,9 +1,9 @@
-import { NOTE_MAX_LENGTH, type Expense, type Group, type Person } from "./groups";
+import { NOTE_MAX_LENGTH, type Expense, type Group, type Person, type Settlement } from "./groups";
 import { isCategory } from "./categories";
 import { isCalendarDate } from "./dates";
 import { isCurrency } from "./money";
 
-export type { Expense, Group, Person };
+export type { Expense, Group, Person, Settlement };
 
 /**
  * The only module that reaches browser storage.
@@ -74,6 +74,26 @@ function isExpense(value: unknown): value is Expense {
   );
 }
 
+/**
+ * A recorded payment between two different people, of a positive whole number
+ * of minor units, on a real day. A payment from someone to themselves, or of
+ * nothing, is not one anybody made.
+ */
+function isSettlement(value: unknown): value is Settlement {
+  return (
+    isRecord(value) &&
+    typeof value.id === "string" &&
+    typeof value.from === "string" &&
+    typeof value.to === "string" &&
+    value.from !== value.to &&
+    typeof value.amountMinor === "number" &&
+    Number.isSafeInteger(value.amountMinor) &&
+    value.amountMinor > 0 &&
+    isCalendarDate(value.date) &&
+    typeof value.createdAt === "string"
+  );
+}
+
 function parseGroup(value: unknown): Group | null {
   if (
     !isRecord(value) ||
@@ -85,16 +105,17 @@ function parseGroup(value: unknown): Group | null {
   ) {
     return null;
   }
-  if (value.expenses === undefined) {
-    return {
-      id: value.id,
-      name: value.name,
-      currency: value.currency,
-      people: value.people,
-      expenses: [],
-    };
+  // Groups saved before expenses, or payments, existed have none.
+  if (
+    value.expenses !== undefined &&
+    (!Array.isArray(value.expenses) || !value.expenses.every(isExpense))
+  ) {
+    return null;
   }
-  if (!Array.isArray(value.expenses) || !value.expenses.every(isExpense)) {
+  if (
+    value.settlements !== undefined &&
+    (!Array.isArray(value.settlements) || !value.settlements.every(isSettlement))
+  ) {
     return null;
   }
   return {
@@ -102,7 +123,8 @@ function parseGroup(value: unknown): Group | null {
     name: value.name,
     currency: value.currency,
     people: value.people,
-    expenses: value.expenses,
+    expenses: value.expenses ?? [],
+    ...(value.settlements !== undefined ? { settlements: value.settlements } : {}),
   };
 }
 

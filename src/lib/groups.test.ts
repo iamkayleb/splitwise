@@ -439,6 +439,32 @@ describe("removePerson", () => {
     expect(removePerson(group, "p3").ok).toBe(true);
   });
 
+  it("refuses someone who made or received a recorded payment, naming them", () => {
+    const group: Group = {
+      ...sampleGroup(),
+      people: [...sampleGroup().people, { id: "p5", name: "Eze" }],
+      settlements: [
+        {
+          id: "s1",
+          from: "p3",
+          to: "p4",
+          amountMinor: 100000,
+          date: "2026-12-22",
+          createdAt: "2026-12-22T00:00:00.000Z",
+        },
+      ],
+    };
+    expect(removePerson(group, "p3")).toEqual({
+      ok: false,
+      error: "Chi has a recorded payment, so they can't be removed.",
+    });
+    expect(removePerson(group, "p4")).toEqual({
+      ok: false,
+      error: "Dayo has a recorded payment, so they can't be removed.",
+    });
+    expect(removePerson(group, "p5").ok).toBe(true);
+  });
+
   it(`[AC-4] refuses to leave fewer than MIN_PEOPLE (${MIN_PEOPLE}) people`, () => {
     for (const personId of ["p1", "p2"]) {
       expect(removePerson(twoPeople(), personId)).toEqual({

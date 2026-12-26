@@ -125,6 +125,56 @@ describe("storage", () => {
     expect(loadGroups()).toEqual([lagos, flat]);
   });
 
+  it("loads a group saved without settlements, as every earlier one was, unchanged", () => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ version: 1, groups: [lagos, flat] }));
+    const groups = loadGroups();
+    expect(groups).toEqual([lagos, flat]);
+    expect("settlements" in (groups[0] ?? {})).toBe(false);
+  });
+
+  it("loads a group with recorded payments back equal", () => {
+    const settled: Group = {
+      ...lagos,
+      settlements: [
+        {
+          id: "s1",
+          from: "p2",
+          to: "p1",
+          amountMinor: 300000,
+          date: "2026-12-22",
+          createdAt: "2026-12-22T10:00:00.000Z",
+        },
+      ],
+    };
+    saveGroups([settled]);
+    expect(loadGroups()).toEqual([settled]);
+  });
+
+  it("drops a stored group whose recorded payments are not well formed", () => {
+    const payment = {
+      id: "s1",
+      from: "p4",
+      to: "p5",
+      amountMinor: 100,
+      date: "2026-12-22",
+      createdAt: "2026-12-22T10:00:00.000Z",
+    };
+    const bad = [
+      "not a list",
+      [{ id: "s1" }],
+      [{ ...payment, to: "p4" }],
+      [{ ...payment, amountMinor: 0 }],
+      [{ ...payment, amountMinor: -100 }],
+      [{ ...payment, amountMinor: 1.5 }],
+      [{ ...payment, amountMinor: "100" }],
+      [{ ...payment, date: "2026-02-30" }],
+      [{ ...payment, date: undefined }],
+    ].map((settlements, index) => ({ ...flat, id: `bad-${index}`, settlements }));
+    const good = { ...flat, settlements: [payment] };
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ version: 1, groups: [...bad, good] }));
+    expect(loadGroups()).toEqual([good]);
+  });
+
   it("loads an expense saved without shares, as every earlier one was, unchanged", () => {
     localStorage.setItem(STORAGE_KEY, JSON.stringify({ version: 1, groups: [lagos] }));
     const [group] = loadGroups();
