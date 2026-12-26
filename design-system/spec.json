@@ -53,6 +53,22 @@
         "localStorage": {
           "fairshare": "{\"version\":1,\"groups\":[{\"id\":\"conformance-group\",\"name\":\"Lagos trip\",\"currency\":\"NGN\",\"people\":[{\"id\":\"p1\",\"name\":\"Ada\"},{\"id\":\"p2\",\"name\":\"Bayo\"},{\"id\":\"p3\",\"name\":\"Chi\"}],\"expenses\":[{\"id\":\"e1\",\"description\":\"Dinner\",\"amountMinor\":900000,\"paidBy\":\"p1\",\"splitBetween\":[\"p1\",\"p2\"],\"createdAt\":\"2026-12-20T00:00:00.000Z\"},{\"id\":\"e2\",\"description\":\"Taxi\",\"amountMinor\":300000,\"category\":\"Transport\",\"paidBy\":\"p2\",\"splitBetween\":[\"p1\",\"p2\"],\"createdAt\":\"2026-12-20T00:01:00.000Z\"}]}]}"
         }
+      },
+      {
+        "path": "/#/groups/conformance-group/people/p3",
+        "name": "person",
+        "auth": false,
+        "localStorage": {
+          "fairshare": "{\"version\":1,\"groups\":[{\"id\":\"conformance-group\",\"name\":\"Lagos trip\",\"currency\":\"NGN\",\"people\":[{\"id\":\"p1\",\"name\":\"Ada\"},{\"id\":\"p2\",\"name\":\"Bayo\"},{\"id\":\"p3\",\"name\":\"Chi\"}],\"expenses\":[{\"id\":\"e1\",\"description\":\"Dinner\",\"amountMinor\":900000,\"paidBy\":\"p1\",\"splitBetween\":[\"p1\",\"p2\",\"p3\"],\"createdAt\":\"2026-12-20T00:00:00.000Z\"},{\"id\":\"e2\",\"description\":\"Taxi\",\"amountMinor\":300000,\"category\":\"Transport\",\"paidBy\":\"p2\",\"splitBetween\":[\"p2\",\"p3\"],\"createdAt\":\"2026-12-20T00:01:00.000Z\"}],\"settlements\":[{\"id\":\"s1\",\"from\":\"p3\",\"to\":\"p1\",\"amountMinor\":300000,\"date\":\"2026-12-21\",\"createdAt\":\"2026-12-21T00:00:00.000Z\"}]}]}"
+        }
+      },
+      {
+        "path": "/#/groups/conformance-group/people/nobody",
+        "name": "person not found",
+        "auth": false,
+        "localStorage": {
+          "fairshare": "{\"version\":1,\"groups\":[{\"id\":\"conformance-group\",\"name\":\"Lagos trip\",\"currency\":\"NGN\",\"people\":[{\"id\":\"p1\",\"name\":\"Ada\"},{\"id\":\"p2\",\"name\":\"Bayo\"},{\"id\":\"p3\",\"name\":\"Chi\"}],\"expenses\":[{\"id\":\"e1\",\"description\":\"Dinner\",\"amountMinor\":900000,\"paidBy\":\"p1\",\"splitBetween\":[\"p1\",\"p2\",\"p3\"],\"createdAt\":\"2026-12-20T00:00:00.000Z\"},{\"id\":\"e2\",\"description\":\"Taxi\",\"amountMinor\":300000,\"category\":\"Transport\",\"paidBy\":\"p2\",\"splitBetween\":[\"p2\",\"p3\"],\"createdAt\":\"2026-12-20T00:01:00.000Z\"}],\"settlements\":[{\"id\":\"s1\",\"from\":\"p3\",\"to\":\"p1\",\"amountMinor\":300000,\"date\":\"2026-12-21\",\"createdAt\":\"2026-12-21T00:00:00.000Z\"}]}]}"
+        }
       }
     ],
     "exempt": [],
