@@ -22,6 +22,23 @@ const MONTHS = [
   "Dec",
 ] as const;
 
+const MONTH_NAMES = [
+  "January",
+  "February",
+  "March",
+  "April",
+  "May",
+  "June",
+  "July",
+  "August",
+  "September",
+  "October",
+  "November",
+  "December",
+] as const;
+
+const CALENDAR_MONTH = /^(\d{4})-(\d{2})$/;
+
 function parts(value: string): [number, number, number] | null {
   const match = CALENDAR_DATE.exec(value);
   if (!match) return null;
@@ -53,4 +70,18 @@ export function formatCalendarDate(value: string): string {
   const day = parts(value);
   if (!day) return value;
   return `${day[2]} ${MONTHS[day[1] - 1]} ${day[0]}`;
+}
+
+/**
+ * "2026-12" → "December 2026". Read from the text, not through `Date`, so the
+ * month never shifts with the browser's time zone. Anything that is not a
+ * month written `YYYY-MM` comes back as it was.
+ */
+export function formatMonth(month: string): string {
+  const match = CALENDAR_MONTH.exec(month);
+  if (!match) return month;
+  const index = Number(match[2]) - 1;
+  const name = MONTH_NAMES[index];
+  if (name === undefined) return month;
+  return `${name} ${match[1]}`;
 }

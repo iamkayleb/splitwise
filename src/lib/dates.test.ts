@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { calendarDate, formatCalendarDate, isCalendarDate } from "./dates";
+import { calendarDate, formatCalendarDate, formatMonth, isCalendarDate } from "./dates";
 
 describe("isCalendarDate", () => {
   it.each(["2026-12-22", "2024-02-29", "2000-02-29", "2026-01-31", "2026-04-30"])(
@@ -48,4 +48,18 @@ describe("formatCalendarDate", () => {
   it("gives back anything that is not a calendar date as it was", () => {
     expect(formatCalendarDate("soon")).toBe("soon");
   });
+});
+
+describe("formatMonth", () => {
+  it("[AC-3] names January and December with the year", () => {
+    expect(formatMonth("2027-01")).toBe("January 2027");
+    expect(formatMonth("2026-12")).toBe("December 2026");
+  });
+
+  it.each(["", "2026-13", "2026-00", "2026-1", "2026-12-01", "December 2026"])(
+    "gives back %j as it was",
+    (value) => {
+      expect(formatMonth(value)).toBe(value);
+    },
+  );
 });
