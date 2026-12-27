@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Group } from "./groups";
 import {
+  clearAllData,
   LAST_GROUP_KEY,
   loadGroups,
   loadLastGroupId,
@@ -433,5 +434,44 @@ describe("last group", () => {
     expect(loadLastGroupId()).toBeNull();
     // Give storage back before afterEach clears it.
     access.mockRestore();
+  });
+});
+
+describe("clear all data", () => {
+  it("[AC-4] removes the groups and the last-opened group, leaving unrelated keys in place", () => {
+    saveGroups([lagos, flat]);
+    saveLastGroupId("g1");
+    localStorage.setItem("someone-else", "keep me");
+    clearAllData();
+    expect(localStorage.getItem(STORAGE_KEY)).toBeNull();
+    expect(localStorage.getItem(LAST_GROUP_KEY)).toBeNull();
+    expect(localStorage.getItem("someone-else")).toBe("keep me");
+    expect(loadGroups()).toEqual([]);
+    expect(loadLastGroupId()).toBeNull();
+  });
+
+  it("does nothing harmful when there is nothing to clear", () => {
+    expect(() => clearAllData()).not.toThrow();
+    expect(localStorage.length).toBe(0);
+  });
+
+  it("throws when storage is missing altogether, so the screen can say nothing was cleared", () => {
+    const access = vi.spyOn(globalThis, "localStorage", "get").mockImplementation(() => {
+      throw new Error("SecurityError");
+    });
+    expect(() => clearAllData()).toThrow("not letting Fairshare");
+    access.mockRestore();
+  });
+
+  it("lets a failed removal surface, and only removes the groups once nothing else can fail", () => {
+    saveGroups([lagos]);
+    saveLastGroupId("g1");
+    const removeItem = Storage.prototype.removeItem;
+    vi.spyOn(Storage.prototype, "removeItem").mockImplementation(function (this: Storage, key) {
+      if (key === LAST_GROUP_KEY) throw new Error("SecurityError");
+      removeItem.call(this, key);
+    });
+    expect(() => clearAllData()).toThrow("SecurityError");
+    expect(loadGroups()).toEqual([lagos]);
   });
 });

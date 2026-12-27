@@ -229,3 +229,19 @@ export function saveLastGroupId(id: string): void {
     // Storage disabled or full: the home screen simply offers no shortcut.
   }
 }
+
+/**
+ * Removes everything Fairshare keeps on this device: the groups and the
+ * last-opened group. Other sites' and apps' keys on the same origin are left
+ * alone. Throws, like `saveGroups`, when the browser refuses, so the screen can
+ * say nothing was cleared.
+ *
+ * The shortcut goes first: if removing the groups then fails, the person is
+ * told and still has every group, having lost only a convenience.
+ */
+export function clearAllData(): void {
+  const target = storage();
+  if (!target) throw new Error("This browser is not letting Fairshare change anything.");
+  target.removeItem(LAST_GROUP_KEY);
+  target.removeItem(STORAGE_KEY);
+}
