@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 
+import { csvFileName, expensesCsv } from "../lib/csv";
 import {
   addPerson,
   inAnExpenseError,
@@ -55,8 +56,25 @@ type Props = {
 };
 
 /**
+ * Saves `text` as a file called `fileName`, through a temporary link the browser
+ * downloads from. Nothing leaves the device.
+ */
+function downloadCsv(text: string, fileName: string) {
+  const url = URL.createObjectURL(new Blob([text], { type: "text/csv" }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = fileName;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  // Some browsers start reading the file only after the click returns.
+  setTimeout(() => URL.revokeObjectURL(url), 0);
+}
+
+/**
  * The `#/groups/<id>/settings` screen: update a group's name and its people's
- * names, add someone who joined later, and remove someone in no expense.
+ * names, add someone who joined later, remove someone in no expense, and
+ * download the expenses as a CSV file.
  */
 export function GroupSettings({ group, onSave }: Props) {
   const [name, setName] = useState(() => group?.name ?? "");
@@ -454,6 +472,27 @@ export function GroupSettings({ group, onSave }: Props) {
           )}
         </form>
       </section>
+
+      {group.expenses.length > 0 && (
+        <section aria-labelledby="export-heading" className="flex flex-col gap-3">
+          <div>
+            <h2 id="export-heading" className="font-heading text-lg text-ink">
+              Export
+            </h2>
+            <p className="mt-1 text-ds-sm text-muted">
+              Save every expense as a file a spreadsheet app opens. Recorded payments are not
+              included.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => downloadCsv(expensesCsv(group), csvFileName(group))}
+            className={secondaryLinkClass}
+          >
+            Download expenses (CSV)
+          </button>
+        </section>
+      )}
     </main>
   );
 }
