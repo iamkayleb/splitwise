@@ -18,6 +18,7 @@ import {
 import { formatMoney } from "./lib/money";
 import { removeSettlement } from "./lib/settlements";
 import {
+  clearAllData,
   loadGroups,
   loadLastGroupId,
   parseGroupsJson,
@@ -172,6 +173,11 @@ export function App() {
     window.location.hash = "#/";
   }
 
+  function clearEverything() {
+    clearAllData();
+    setGroups([]);
+  }
+
   function restoreGroups(restored: Group[]) {
     // A backup replaces everything; it is never merged with what is here.
     saveGroups(restored);
@@ -210,7 +216,7 @@ export function App() {
       />
     );
   }
-  return <Home groups={groups} onRestore={restoreGroups} />;
+  return <Home groups={groups} onRestore={restoreGroups} onClearAll={clearEverything} />;
 }
 
 function NewGroupLink() {
@@ -238,6 +244,17 @@ const primaryButtonClass =
   "text-ds-base font-semibold text-accent-contrast focus-visible:outline " +
   "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent";
 
+const dangerButtonClass =
+  "inline-flex min-h-11 items-center justify-center rounded-btn border border-neg " +
+  "px-4 text-ds-sm font-semibold text-neg focus-visible:outline focus-visible:outline-2 " +
+  "focus-visible:outline-accent";
+
+/** "Delete all 2 groups from this phone? This can't be undone." */
+function clearAllQuestion(count: number): string {
+  const groups = count === 1 ? "the 1 group" : `all ${count} groups`;
+  return `Delete ${groups} from this phone? This can't be undone.`;
+}
+
 /** Saves every group to a file named for today, in the format the app stores. */
 function downloadBackup(groups: Group[]) {
   const url = URL.createObjectURL(
@@ -255,10 +272,12 @@ type HomeProps = {
   groups: Group[];
   /** Replaces every group with these. Throws when the browser refuses to store them. */
   onRestore: (groups: Group[]) => void;
+  /** Removes every group and the last-group shortcut. Throws when the browser refuses. */
+  onClearAll: () => void;
 };
 
 /** The home screen: the product's promise, then the groups saved on this device. */
-function Home({ groups, onRestore }: HomeProps) {
+function Home({ groups, onRestore, onClearAll }: HomeProps) {
   // Read once on arrival: home is mounted afresh each time a person returns to it.
   const [lastGroupId] = useState(loadLastGroupId);
   const lastGroup = groups.find((group) => group.id === lastGroupId);
@@ -266,6 +285,8 @@ function Home({ groups, onRestore }: HomeProps) {
   const [pendingRestore, setPendingRestore] = useState<Group[] | null>(null);
   const [backupStatus, setBackupStatus] = useState("");
   const [backupError, setBackupError] = useState("");
+  const [confirmingClear, setConfirmingClear] = useState(false);
+  const [clearError, setClearError] = useState("");
   const fileInput = useRef<HTMLInputElement>(null);
   // The confirmation replaces the restore button, so focus is put back once
   // the next render has brought it back.
@@ -331,6 +352,34 @@ function Home({ groups, onRestore }: HomeProps) {
     focusAfterRender.current = "restore-backup";
   }
 
+  function askToClear() {
+    setClearError("");
+    setConfirmingClear(true);
+    focusAfterRender.current = "cancel-clear-data";
+  }
+
+  function cancelClear() {
+    setConfirmingClear(false);
+    focusAfterRender.current = "clear-data";
+  }
+
+  function confirmClear() {
+    try {
+      onClearAll();
+    } catch {
+      setConfirmingClear(false);
+      setClearError(
+        "Nothing was cleared: this browser refused to change what it has stored. Allow this " +
+          "site to store data (it is turned off in some private windows), then clear it again.",
+      );
+      focusAfterRender.current = "clear-data";
+      return;
+    }
+    setConfirmingClear(false);
+    // This section goes with the groups, so focus lands on the empty list instead.
+    focusAfterRender.current = "groups-heading";
+  }
+
   return (
     <main className="mx-auto flex min-h-screen max-w-lg flex-col gap-8 px-6 py-12">
       <header className="space-y-3">
@@ -367,7 +416,11 @@ function Home({ groups, onRestore }: HomeProps) {
           data-testid="groups-empty"
           className="rounded-card border border-default bg-surface p-card"
         >
-          <h2 id="groups-heading" className="font-heading text-lg text-ink">
+          <h2
+            id="groups-heading"
+            tabIndex={-1}
+            className="font-heading text-lg text-ink focus:outline-none"
+          >
             No groups yet
           </h2>
           <p className="mb-4 mt-1 text-ds-sm text-muted">
@@ -510,6 +563,58 @@ function Home({ groups, onRestore }: HomeProps) {
           </div>
         )}
       </section>
+
+      {groups.length > 0 && (
+        <section
+          aria-labelledby="clear-data-heading"
+          className="rounded-card border border-default bg-surface p-card"
+        >
+          <h2 id="clear-data-heading" className="font-heading text-lg text-ink">
+            Danger zone
+          </h2>
+          <p className="mb-4 mt-1 text-ds-sm text-muted">
+            Clearing removes every group and its expenses from this phone. Back them up first to
+            keep a copy.
+          </p>
+          {clearError && (
+            <p
+              role="alert"
+              className="mb-4 rounded-card border border-neg bg-surface p-card text-neg"
+            >
+              {clearError}
+            </p>
+          )}
+          {confirmingClear ? (
+            <div role="group" aria-labelledby="confirm-clear-data" className="flex flex-col gap-3">
+              <p id="confirm-clear-data" className="text-ds-sm font-semibold text-ink">
+                {clearAllQuestion(groups.length)}
+              </p>
+              <div className="flex gap-2">
+                <button type="button" onClick={confirmClear} className={dangerButtonClass}>
+                  Delete everything
+                </button>
+                <button
+                  type="button"
+                  id="cancel-clear-data"
+                  onClick={cancelClear}
+                  className={secondaryButtonClass}
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          ) : (
+            <button
+              type="button"
+              id="clear-data"
+              onClick={askToClear}
+              className={dangerButtonClass}
+            >
+              Clear all data
+            </button>
+          )}
+        </section>
+      )}
     </main>
   );
 }
