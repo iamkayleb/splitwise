@@ -277,6 +277,11 @@ export function removePerson(group: Group, personId: string): RemovePersonResult
   };
 }
 
+/** `"1 group"`, `"3 groups"`. */
+export function groupCount(n: number): string {
+  return n === 1 ? "1 group" : `${n} groups`;
+}
+
 /** `"1 person"`, `"3 people"`. */
 export function peopleCount(n: number): string {
   return n === 1 ? "1 person" : `${n} people`;

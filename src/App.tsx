@@ -1,15 +1,30 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState, type ChangeEvent } from "react";
 
 import { GroupPage } from "./components/GroupPage";
 import { GroupSettings, type SaveOptions } from "./components/GroupSettings";
 import { NewGroup } from "./components/NewGroup";
 import { PersonPage } from "./components/PersonPage";
 import { isSettled } from "./lib/balances";
+import { calendarDate } from "./lib/dates";
 import { removeExpense } from "./lib/expenses";
-import { peopleCount, removeGroup, type Expense, type Group, type Settlement } from "./lib/groups";
+import {
+  groupCount,
+  peopleCount,
+  removeGroup,
+  type Expense,
+  type Group,
+  type Settlement,
+} from "./lib/groups";
 import { formatMoney } from "./lib/money";
 import { removeSettlement } from "./lib/settlements";
-import { loadGroups, loadLastGroupId, saveGroups, saveLastGroupId } from "./lib/storage";
+import {
+  loadGroups,
+  loadLastGroupId,
+  parseGroupsJson,
+  saveGroups,
+  saveLastGroupId,
+  serializeGroups,
+} from "./lib/storage";
 import { expenseCount, groupTotalMinor } from "./lib/totals";
 
 type Route =
@@ -157,6 +172,12 @@ export function App() {
     window.location.hash = "#/";
   }
 
+  function restoreGroups(restored: Group[]) {
+    // A backup replaces everything; it is never merged with what is here.
+    saveGroups(restored);
+    setGroups(restored);
+  }
+
   if (route.screen === "new") return <NewGroup onCreate={addGroup} />;
   if (route.screen === "settings") {
     const group = groups.find((g) => g.id === route.id);
@@ -189,7 +210,7 @@ export function App() {
       />
     );
   }
-  return <Home groups={groups} />;
+  return <Home groups={groups} onRestore={restoreGroups} />;
 }
 
 function NewGroupLink() {
@@ -207,11 +228,108 @@ function NewGroupLink() {
   );
 }
 
+const secondaryButtonClass =
+  "inline-flex min-h-11 items-center justify-center rounded-btn border border-default " +
+  "px-4 text-ds-sm font-semibold text-ink focus-visible:outline focus-visible:outline-2 " +
+  "focus-visible:outline-accent";
+
+const primaryButtonClass =
+  "inline-flex min-h-11 items-center justify-center rounded-btn bg-accent px-4 " +
+  "text-ds-base font-semibold text-accent-contrast focus-visible:outline " +
+  "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent";
+
+/** Saves every group to a file named for today, in the format the app stores. */
+function downloadBackup(groups: Group[]) {
+  const url = URL.createObjectURL(
+    new Blob([serializeGroups(groups)], { type: "application/json" }),
+  );
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `fairshare-backup-${calendarDate(new Date())}.json`;
+  link.click();
+  // Give the browser a moment to start the download before the URL goes.
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+type HomeProps = {
+  groups: Group[];
+  /** Replaces every group with these. Throws when the browser refuses to store them. */
+  onRestore: (groups: Group[]) => void;
+};
+
 /** The home screen: the product's promise, then the groups saved on this device. */
-function Home({ groups }: { groups: Group[] }) {
+function Home({ groups, onRestore }: HomeProps) {
   // Read once on arrival: home is mounted afresh each time a person returns to it.
   const [lastGroupId] = useState(loadLastGroupId);
   const lastGroup = groups.find((group) => group.id === lastGroupId);
+  // The groups in a chosen backup, waiting for the person to confirm.
+  const [pendingRestore, setPendingRestore] = useState<Group[] | null>(null);
+  const [backupStatus, setBackupStatus] = useState("");
+  const [backupError, setBackupError] = useState("");
+  const fileInput = useRef<HTMLInputElement>(null);
+  // The confirmation replaces the restore button, so focus is put back once
+  // the next render has brought it back.
+  const focusAfterRender = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (focusAfterRender.current === null) return;
+    document.getElementById(focusAfterRender.current)?.focus();
+    focusAfterRender.current = null;
+  });
+
+  function chooseBackup() {
+    setBackupStatus("");
+    setBackupError("");
+    fileInput.current?.click();
+  }
+
+  async function readBackup(event: ChangeEvent<HTMLInputElement>) {
+    const input = event.currentTarget;
+    const file = input.files?.[0];
+    // Cleared so choosing the same file again still counts as a choice.
+    input.value = "";
+    if (!file) return;
+    let restored: Group[] | null;
+    try {
+      restored = parseGroupsJson(await file.text());
+    } catch {
+      restored = null;
+    }
+    if (restored === null) {
+      setBackupError("That file isn't a Fairshare backup.");
+      return;
+    }
+    if (restored.length === 0) {
+      // Restoring it would only delete every group here.
+      setBackupError("That backup has no groups in it, so there is nothing to restore.");
+      return;
+    }
+    setPendingRestore(restored);
+    focusAfterRender.current = "confirm-restore-button";
+  }
+
+  function confirmRestore() {
+    if (!pendingRestore) return;
+    try {
+      onRestore(pendingRestore);
+    } catch {
+      setPendingRestore(null);
+      setBackupError(
+        "Your groups were not restored: this browser refused to store them. Allow this site " +
+          "to store data (it is turned off in some private windows), then restore again.",
+      );
+      focusAfterRender.current = "restore-backup";
+      return;
+    }
+    setBackupStatus(`Restored ${groupCount(pendingRestore.length)}.`);
+    setPendingRestore(null);
+    focusAfterRender.current = "restore-backup";
+  }
+
+  function cancelRestore() {
+    setPendingRestore(null);
+    focusAfterRender.current = "restore-backup";
+  }
 
   return (
     <main className="mx-auto flex min-h-screen max-w-lg flex-col gap-8 px-6 py-12">
@@ -321,6 +439,77 @@ function Home({ groups }: { groups: Group[] }) {
           </ul>
         </section>
       )}
+
+      <section aria-labelledby="backup-heading" className="flex flex-col gap-3">
+        <h2 id="backup-heading" className="font-heading text-lg text-ink">
+          Backup
+        </h2>
+        <p className="text-ds-sm text-muted">
+          Groups live only in this browser. Save a backup file to keep them if you clear it or
+          change phones.
+        </p>
+        {/* Kept on the page while empty, so screen readers announce it when it fills. */}
+        <p aria-live="polite" className="text-ds-sm text-muted empty:sr-only">
+          {backupStatus}
+        </p>
+        {backupError && (
+          <p role="alert" className="rounded-card border border-neg bg-surface p-card text-neg">
+            {backupError}
+          </p>
+        )}
+        <input
+          ref={fileInput}
+          type="file"
+          accept=".json,application/json"
+          hidden
+          data-testid="restore-file"
+          onChange={readBackup}
+        />
+        {pendingRestore ? (
+          <div
+            role="group"
+            aria-labelledby="confirm-restore"
+            className="flex flex-col gap-3 rounded-card border border-default bg-surface p-card"
+          >
+            <p id="confirm-restore" className="text-ds-sm font-semibold text-ink">
+              Restore {groupCount(pendingRestore.length)}? This replaces the groups on this phone.
+            </p>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                id="confirm-restore-button"
+                onClick={confirmRestore}
+                className={primaryButtonClass}
+              >
+                Restore
+              </button>
+              <button type="button" onClick={cancelRestore} className={secondaryButtonClass}>
+                Cancel
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="flex flex-wrap gap-2">
+            {groups.length > 0 && (
+              <button
+                type="button"
+                onClick={() => downloadBackup(groups)}
+                className={secondaryButtonClass}
+              >
+                Back up all groups
+              </button>
+            )}
+            <button
+              type="button"
+              id="restore-backup"
+              onClick={chooseBackup}
+              className={secondaryButtonClass}
+            >
+              Restore from backup
+            </button>
+          </div>
+        )}
+      </section>
     </main>
   );
 }
