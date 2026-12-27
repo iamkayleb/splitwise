@@ -1,7 +1,7 @@
 import { expenseCategory, isCategory, type Category } from "./categories";
 import { isCalendarDate } from "./dates";
 import { NOTE_MAX_LENGTH, type Expense, type Group } from "./groups";
-import { amountProblem, formatMoney, parseMoney } from "./money";
+import { amountProblem, formatMoney, formatMoneyInput, parseMoney } from "./money";
 import { splitByWeights } from "./split";
 
 export type SplitMode = "equal" | "exact" | "shares" | "percent";
@@ -302,6 +302,31 @@ export function updateExpense(
       ...validated.fields,
       createdAt: existing.createdAt,
     },
+  };
+}
+
+/**
+ * The add form filled in from a saved expense, so the same costs can be entered
+ * again without typing them: the form values editing shows for it, dated `today`.
+ *
+ * An expense with `shares` comes back as an "exact" split of those parts, the
+ * way editing shows it, so a split by shares or percent repeats the same parts.
+ * Passing the result to `createExpense` makes a new expense; `expense` is not changed.
+ */
+export function draftFromExpense(expense: Expense, today: string): ExpenseDraft {
+  return {
+    description: expense.description,
+    amount: formatMoneyInput(expense.amountMinor),
+    date: today,
+    category: expenseCategory(expense),
+    note: expense.note ?? "",
+    paidBy: expense.paidBy,
+    splitBetween: [...expense.splitBetween],
+    splitMode: expense.shares ? "exact" : "equal",
+    exactAmounts: Object.fromEntries(
+      Object.entries(expense.shares ?? {}).map(([id, part]) => [id, formatMoneyInput(part)]),
+    ),
+    weights: {},
   };
 }
 
