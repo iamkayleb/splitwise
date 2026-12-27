@@ -69,9 +69,16 @@ const pillClass =
   "peer-checked:bg-accent peer-checked:text-accent-contrast peer-focus-visible:outline " +
   "peer-focus-visible:outline-2 peer-focus-visible:outline-accent";
 
+/** How long "Undo" is offered after an expense is deleted. */
+const UNDO_DELETE_MS = 10_000;
+
 type Props = {
   group: Group | undefined;
-  /** Stores the new expense in the group. Throws when the browser refuses to store it. */
+  /**
+   * Stores the new expense in the group, or a deleted one put back by Undo; an
+   * expense whose id is already there is not added again. Throws when the
+   * browser refuses to store it.
+   */
   onAddExpense: (groupId: string, expense: Expense) => void;
   /** Replaces the matching expense in the group. Throws when the browser refuses to store it. */
   onEditExpense: (groupId: string, expense: Expense) => void;
@@ -170,6 +177,8 @@ export function GroupPage({
   // The one expense row asking "Delete this expense?", if any.
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  // The expense deleted last, which "Undo" puts back, until the notice goes.
+  const [lastDeleted, setLastDeleted] = useState<Expense | null>(null);
   // What the last "Record payment" did, read out because the line it was on goes away.
   const [paymentStatus, setPaymentStatus] = useState("");
   const [paymentError, setPaymentError] = useState<string | null>(null);
@@ -203,6 +212,14 @@ export function GroupPage({
     document.getElementById(focusAfterRender.current)?.focus();
     focusAfterRender.current = null;
   });
+
+  // The "Deleted …" notice, and the chance to undo, last ten seconds. Deleting
+  // another expense starts the ten seconds again, for that one.
+  useEffect(() => {
+    if (lastDeleted === null) return;
+    const timer = window.setTimeout(() => setLastDeleted(null), UNDO_DELETE_MS);
+    return () => window.clearTimeout(timer);
+  }, [lastDeleted]);
 
   // Keeps what is typed in the add form, so leaving the page does not lose it.
   // Not while editing: the form then holds an expense that is already saved.
@@ -462,10 +479,12 @@ export function GroupPage({
 
   function confirmDelete(expenseId: string) {
     if (!group) return;
+    const deleted = group.expenses.find((expense) => expense.id === expenseId) ?? null;
     try {
       onDeleteExpense(group.id, expenseId);
       setDeleteError(null);
       setConfirmingId(null);
+      setLastDeleted(deleted);
       if (editingExpense?.id === expenseId) {
         resetForm(group);
       }
@@ -474,6 +493,23 @@ export function GroupPage({
       setDeleteError(
         "The expense was not deleted: this browser refused to store the change. Allow this " +
           "site to store data (it is turned off in some private windows), then delete it again.",
+      );
+    }
+  }
+
+  function undoDelete() {
+    if (!group || !lastDeleted) return;
+    try {
+      // Saved the way a new expense is, which leaves out one already there.
+      onAddExpense(group.id, lastDeleted);
+      setDeleteError(null);
+      setLastDeleted(null);
+      // The Undo button that had focus goes away with the notice.
+      focusAfterRender.current = "expenses-heading";
+    } catch {
+      setDeleteError(
+        "The expense was not put back: this browser refused to store it. Allow this site to " +
+          "store data (it is turned off in some private windows), then press Undo again.",
       );
     }
   }
@@ -1437,6 +1473,24 @@ export function GroupPage({
             {deleteError}
           </p>
         )}
+        {/* Always on the page, so the notice is read out when it appears. */}
+        <div
+          className={
+            lastDeleted
+              ? "flex flex-wrap items-center justify-between gap-3 rounded-card border " +
+                "border-default bg-surface p-card"
+              : "sr-only"
+          }
+        >
+          <p role="status" className="text-ds-sm text-ink">
+            {lastDeleted ? `Deleted “${lastDeleted.description}”.` : ""}
+          </p>
+          {lastDeleted && (
+            <button type="button" onClick={undoDelete} className={secondaryLinkClass}>
+              Undo
+            </button>
+          )}
+        </div>
         {group.expenses.length > 0 && (
           <div role="search" aria-label="Expenses" className="grid grid-cols-2 gap-3">
             <div className="col-span-2 space-y-2">

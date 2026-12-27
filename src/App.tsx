@@ -6,7 +6,7 @@ import { NewGroup } from "./components/NewGroup";
 import { PersonPage } from "./components/PersonPage";
 import { isSettled } from "./lib/balances";
 import { calendarDate } from "./lib/dates";
-import { removeExpense } from "./lib/expenses";
+import { removeExpense, restoreExpense } from "./lib/expenses";
 import {
   exampleGroup,
   groupCount,
@@ -115,8 +115,10 @@ export function App() {
   }
 
   function addExpense(groupId: string, expense: Expense) {
+    // Also how Undo puts a deleted expense back, so one already saved (from
+    // another tab, say) is not added twice.
     const next = loadGroups().map((group) =>
-      group.id === groupId ? { ...group, expenses: [expense, ...group.expenses] } : group,
+      group.id === groupId ? restoreExpense(group, expense) : group,
     );
     saveGroups(next);
     setGroups(next);
