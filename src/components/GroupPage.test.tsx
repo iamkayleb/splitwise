@@ -10,6 +10,7 @@ import { GroupPage } from "./GroupPage";
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  sessionStorage.clear();
 });
 
 const group: Group = {
@@ -1541,6 +1542,58 @@ describe("GroupPage", () => {
       expect(within(dangerZone).getByRole("alert").textContent).toMatch(
         /group was not deleted.*delete it again/,
       );
+    });
+  });
+
+  describe("kept draft", () => {
+    const taxi: Expense = {
+      id: "e1",
+      description: "Taxi",
+      amountMinor: 300000,
+      paidBy: "p2",
+      splitBetween: ["p1", "p2"],
+      createdAt: "2026-12-20T00:00:00.000Z",
+    };
+
+    it("reopens with the expense typed before leaving, and the note", () => {
+      const first = renderGroupPage(group);
+      fireEvent.change(screen.getByLabelText("Description"), { target: { value: "Dinner" } });
+      fireEvent.change(screen.getByLabelText("Amount"), { target: { value: "9000" } });
+      first.unmount();
+
+      renderGroupPage(group);
+      expect((screen.getByLabelText("Description") as HTMLInputElement).value).toBe("Dinner");
+      expect((screen.getByLabelText("Amount") as HTMLInputElement).value).toBe("9000");
+      expect(screen.getByText("We kept the expense you started.")).toBeTruthy();
+    });
+
+    it("shows no note for a form left as it opened", () => {
+      renderGroupPage(group).unmount();
+      renderGroupPage(group);
+      expect(screen.queryByText("We kept the expense you started.")).toBeNull();
+    });
+
+    it("does not keep an expense being edited", () => {
+      const first = renderGroupPage({ ...group, expenses: [taxi] });
+      fireEvent.click(screen.getByRole("button", { name: "Edit Taxi" }));
+      fireEvent.change(screen.getByLabelText("Description"), { target: { value: "Cab" } });
+      first.unmount();
+
+      renderGroupPage({ ...group, expenses: [taxi] });
+      expect((screen.getByLabelText("Description") as HTMLInputElement).value).toBe("");
+      expect(screen.queryByText("We kept the expense you started.")).toBeNull();
+    });
+
+    it("leaves out anyone removed from the group since", () => {
+      const first = renderGroupPage(group);
+      fireEvent.change(screen.getByLabelText("Description"), { target: { value: "Dinner" } });
+      fireEvent.click(within(screen.getByRole("group", { name: "Paid by" })).getByLabelText("Chi"));
+      first.unmount();
+
+      renderGroupPage({ ...group, people: group.people.slice(0, 2) });
+      const paidBy = within(screen.getByRole("group", { name: "Paid by" }));
+      expect((paidBy.getByLabelText("Ada") as HTMLInputElement).checked).toBe(true);
+      expect(screen.getByText("We kept the expense you started.")).toBeTruthy();
     });
   });
 });
