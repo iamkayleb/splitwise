@@ -218,6 +218,23 @@ export function GroupPage({
     }
   }
 
+  // Phones with a share menu send the summary straight to a chat app; where
+  // there is none, the summary is copied instead.
+  const canShare = typeof navigator.share === "function";
+
+  async function shareSummary() {
+    if (!group) return;
+    try {
+      await navigator.share({ title: group.name, text: groupSummary(group) });
+    } catch (error) {
+      // The person closed the share menu: nothing went wrong, so say nothing.
+      if (typeof error === "object" && error !== null && "name" in error) {
+        if (error.name === "AbortError") return;
+      }
+      await copySummary();
+    }
+  }
+
   function toggleSplitPerson(personId: string) {
     setSplitBetween((current) =>
       current.includes(personId) ? current.filter((id) => id !== personId) : [...current, personId],
@@ -732,9 +749,15 @@ export function GroupPage({
         {group.expenses.length > 0 && (
           <div className="flex flex-col gap-3">
             <div className="flex flex-wrap items-center gap-3">
-              <button type="button" onClick={copySummary} className={secondaryLinkClass}>
-                Copy summary
-              </button>
+              {canShare ? (
+                <button type="button" onClick={shareSummary} className={secondaryLinkClass}>
+                  Share summary
+                </button>
+              ) : (
+                <button type="button" onClick={copySummary} className={secondaryLinkClass}>
+                  Copy summary
+                </button>
+              )}
               <p role="status" className="text-ds-sm text-muted">
                 {copiedSummary === summary
                   ? "Summary copied"
