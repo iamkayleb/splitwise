@@ -8,7 +8,7 @@ import {
   isCategory,
   type Category,
 } from "../lib/categories";
-import { calendarDate, formatCalendarDate } from "../lib/dates";
+import { calendarDate, formatCalendarDate, formatMonth } from "../lib/dates";
 import {
   createExpense,
   expenseDate,
@@ -39,6 +39,7 @@ import {
 } from "../lib/settlements";
 import { spendingByPerson } from "../lib/spending";
 import { groupSummary } from "../lib/summary";
+import { expenseCount, spendingByMonth } from "../lib/totals";
 import { GroupNotFound } from "./GroupNotFound";
 
 const inputClass =
@@ -176,6 +177,8 @@ export function GroupPage({
   );
 
   const spending = spendingByPerson(group);
+
+  const months = spendingByMonth(group);
 
   const recordedPayments = sortSettlements(group.settlements ?? []);
 
@@ -642,6 +645,28 @@ export function GroupPage({
                 </li>
               );
             })}
+          </ul>
+        </section>
+      )}
+
+      {months.length > 1 && (
+        <section aria-labelledby="by-month-heading" className="flex flex-col gap-3">
+          <h2 id="by-month-heading" className="font-heading text-lg text-ink">
+            By month
+          </h2>
+          <ul
+            data-testid="by-month-list"
+            className="divide-y divide-row rounded-card border border-default bg-surface"
+          >
+            {months.map((entry) => (
+              <li key={entry.month} className="px-card py-3">
+                <p className="text-ds-base text-ink">
+                  <span className="font-semibold">{formatMonth(entry.month)}</span> —{" "}
+                  {formatMoney(entry.totalMinor, group.currency)}
+                </p>
+                <p className="mt-1 text-ds-sm text-muted">{expenseCount(entry.count)}</p>
+              </li>
+            ))}
           </ul>
         </section>
       )}
