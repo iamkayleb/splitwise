@@ -11,6 +11,7 @@ import {
 import { calendarDate, formatCalendarDate, formatMonth } from "../lib/dates";
 import {
   createExpense,
+  draftFromExpense,
   expenseDate,
   filterExpenses,
   formatPercentage,
@@ -30,7 +31,7 @@ import {
   type Settlement,
 } from "../lib/groups";
 import { newId } from "../lib/id";
-import { currencySymbol, formatMoney, formatMoneyInput, parseMoney } from "../lib/money";
+import { currencySymbol, formatMoney, parseMoney } from "../lib/money";
 import { settleUp, type Payment } from "../lib/settle";
 import {
   recordAllSettlements,
@@ -347,28 +348,34 @@ export function GroupPage({
     setSaveError(null);
   }
 
-  function startEdit(expense: Expense) {
+  /** Puts `draft` in the form, for `editing` or (when null) as a new expense. */
+  function fillForm(draft: ExpenseDraft, editing: Expense | null) {
     setConfirmingId(null);
     setDeleteError(null);
     setShowKeptNote(false);
-    setEditingExpense(expense);
-    setDescription(expense.description);
-    setAmount(formatMoneyInput(expense.amountMinor));
-    setDate(expenseDate(expense));
-    setCategory(expenseCategory(expense));
-    setNote(expense.note ?? "");
-    setPaidBy(expense.paidBy);
-    setSplitBetween(expense.splitBetween);
-    setSplitMode(expense.shares ? "exact" : "equal");
-    setExactAmounts(
-      Object.fromEntries(
-        Object.entries(expense.shares ?? {}).map(([id, part]) => [id, formatMoneyInput(part)]),
-      ),
-    );
-    setWeights({});
+    setEditingExpense(editing);
+    setDescription(draft.description);
+    setAmount(draft.amount);
+    setDate(draft.date);
+    setCategory(draft.category);
+    setNote(draft.note);
+    setPaidBy(draft.paidBy);
+    setSplitBetween(draft.splitBetween);
+    setSplitMode(draft.splitMode);
+    setExactAmounts(draft.exactAmounts);
+    setWeights(draft.weights);
     setErrors({});
     setSaveError(null);
     focusAfterRender.current = "expense-description";
+  }
+
+  function startEdit(expense: Expense) {
+    fillForm(draftFromExpense(expense, expenseDate(expense)), expense);
+  }
+
+  // A new expense like this one, dated today, so a repeated cost is not typed again.
+  function addAgain(expense: Expense) {
+    fillForm(draftFromExpense(expense, calendarDate(new Date())), null);
   }
 
   function discardDraft() {
@@ -1584,6 +1591,14 @@ export function GroupPage({
                         className={secondaryLinkClass}
                       >
                         Edit
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Add again: ${expense.description}`}
+                        onClick={() => addAgain(expense)}
+                        className={secondaryLinkClass}
+                      >
+                        Add again
                       </button>
                       <button
                         type="button"

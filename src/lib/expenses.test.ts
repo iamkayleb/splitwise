@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { CATEGORIES } from "./categories";
 import {
   createExpense,
+  draftFromExpense,
   expenseDate,
   filterExpenses,
   removeExpense,
@@ -796,5 +797,89 @@ describe("filterExpenses", () => {
     const snapshot = structuredClone(trip);
     expect(filterExpenses(trip, { query: "hotel", category: "all" })).toEqual([]);
     expect(trip).toEqual(snapshot);
+  });
+});
+
+describe("draftFromExpense", () => {
+  const taxi: Expense = {
+    id: "e1",
+    description: "Taxi",
+    amountMinor: 300000,
+    paidBy: "p2",
+    splitBetween: ["p1", "p2"],
+    date: "2026-12-20",
+    category: "Transport",
+    note: "Airport run",
+    createdAt: "2026-12-20T07:30:00.000Z",
+  };
+
+  it("[AC-3] copies description, amount, payer, split, category and note, dated the given day", () => {
+    expect(draftFromExpense(taxi, "2026-12-27")).toEqual({
+      description: "Taxi",
+      amount: "3000.00",
+      date: "2026-12-27",
+      category: "Transport",
+      note: "Airport run",
+      paidBy: "p2",
+      splitBetween: ["p1", "p2"],
+      splitMode: "equal",
+      exactAmounts: {},
+      weights: {},
+    });
+  });
+
+  it("[AC-3] copies an exact split as the same parts", () => {
+    const split: Expense = { ...taxi, shares: { p1: 100050, p2: 199950 } };
+    const copy = draftFromExpense(split, "2026-12-27");
+    expect(copy.splitMode).toBe("exact");
+    expect(copy.exactAmounts).toEqual({ p1: "1000.50", p2: "1999.50" });
+  });
+
+  it("[AC-3] gives an expense saved before categories and notes existed Other and no note", () => {
+    const older: Expense = {
+      id: "e0",
+      description: "Taxi",
+      amountMinor: 300000,
+      paidBy: "p2",
+      splitBetween: ["p1", "p2"],
+      createdAt: "2026-12-20T07:30:00.000Z",
+    };
+    const copy = draftFromExpense(older, "2026-12-27");
+    expect(copy.category).toBe("Other");
+    expect(copy.note).toBe("");
+  });
+
+  it("[AC-3] passed to createExpense, gives a valid expense with a new id and the original unchanged", () => {
+    const split: Expense = { ...taxi, shares: { p1: 100050, p2: 199950 } };
+    const snapshot = structuredClone(split);
+    const result = createExpense(
+      draftFromExpense(split, "2026-12-27"),
+      lagos,
+      () => "e2",
+      () => "2026-12-27T08:00:00.000Z",
+    );
+
+    expect(result).toEqual({
+      ok: true,
+      expense: {
+        id: "e2",
+        description: "Taxi",
+        amountMinor: 300000,
+        paidBy: "p2",
+        splitBetween: ["p1", "p2"],
+        shares: { p1: 100050, p2: 199950 },
+        date: "2026-12-27",
+        category: "Transport",
+        note: "Airport run",
+        createdAt: "2026-12-27T08:00:00.000Z",
+      },
+    });
+    expect(split).toEqual(snapshot);
+  });
+
+  it("[AC-3] does not share the split list with the expense it was made from", () => {
+    const copy = draftFromExpense(taxi, "2026-12-27");
+    copy.splitBetween.push("p3");
+    expect(taxi.splitBetween).toEqual(["p1", "p2"]);
   });
 });
