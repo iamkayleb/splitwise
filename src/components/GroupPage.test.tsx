@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Expense, Group, Settlement } from "../lib/groups";
+import { amountProblem } from "../lib/money";
 import { groupSummary } from "../lib/summary";
 import { GroupPage } from "./GroupPage";
 
@@ -358,7 +359,7 @@ describe("GroupPage", () => {
     const alerts = screen.getAllByRole("alert").map((a) => a.textContent);
     expect(alerts).toEqual([
       "Say what the expense was for.",
-      "Enter a positive amount, such as 9000 or 12.50.",
+      "Enter an amount.",
       "Select at least one person under For whom.",
     ]);
     expect(document.activeElement).toBe(screen.getByLabelText("Description"));
@@ -373,7 +374,7 @@ describe("GroupPage", () => {
     fireEvent.click(screen.getByRole("button", { name: "Add expense" }));
 
     expect(onAddExpense).not.toHaveBeenCalled();
-    expect(screen.getByRole("alert").textContent).toMatch(/positive amount/i);
+    expect(screen.getByRole("alert").textContent).toBe("Enter an amount greater than zero.");
     expect(document.activeElement).toBe(screen.getByLabelText("Amount"));
   });
 
@@ -1291,14 +1292,12 @@ describe("GroupPage", () => {
       expect(screen.getByLabelText("From").getAttribute("aria-describedby")).toBe(alert.id);
     });
 
-    it("refuses an amount that is empty or not a number", () => {
+    it("refuses an amount that is empty or not a number with amountProblem's message", () => {
       const onRecordPayment = vi.fn();
       renderGroupPage(group, { onRecordPayment });
-      for (const amount of ["", "abc", "0"]) {
+      for (const amount of ["", "abc", "0", "12.505"]) {
         fillPaymentForm("p3", "p1", amount);
-        expect(within(paymentsRegion()).getByRole("alert").textContent).toBe(
-          "Enter an amount greater than zero.",
-        );
+        expect(within(paymentsRegion()).getByRole("alert").textContent).toBe(amountProblem(amount));
       }
       expect(onRecordPayment).not.toHaveBeenCalled();
     });

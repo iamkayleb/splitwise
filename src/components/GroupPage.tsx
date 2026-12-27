@@ -31,7 +31,12 @@ import {
 import { newId } from "../lib/id";
 import { currencySymbol, formatMoney, formatMoneyInput, parseMoney } from "../lib/money";
 import { settleUp, type Payment } from "../lib/settle";
-import { recordAllSettlements, recordSettlement, sortSettlements } from "../lib/settlements";
+import {
+  recordAllSettlements,
+  recordSettlement,
+  recordTypedSettlement,
+  sortSettlements,
+} from "../lib/settlements";
 import { spendingByPerson } from "../lib/spending";
 import { groupSummary } from "../lib/summary";
 import { GroupNotFound } from "./GroupNotFound";
@@ -457,9 +462,8 @@ export function GroupPage({
     event.preventDefault();
     if (!group) return;
     setPaymentsStatus("");
-    // Nothing parseable is no amount at all, which `recordSettlement` refuses with its message.
-    const draft = { from: paymentFrom, to: paymentTo, amountMinor: parseMoney(paymentAmount) ?? 0 };
-    const result = recordSettlement(group, draft, newId, new Date());
+    const draft = { from: paymentFrom, to: paymentTo, amount: paymentAmount };
+    const result = recordTypedSettlement(group, draft, newId, new Date());
     const settlement = result.ok ? result.group.settlements?.at(-1) : undefined;
     if (!settlement) {
       setPaymentFormError(result.ok ? null : result.error);

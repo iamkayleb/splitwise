@@ -1,10 +1,14 @@
 import { computeBalances } from "./balances";
 import { calendarDate } from "./dates";
 import type { Group, Settlement } from "./groups";
+import { amountProblem, parseMoney } from "./money";
 import { settleUp } from "./settle";
 
 /** What is recorded: who paid whom, and how much in minor units. */
 export type SettlementDraft = { from: string; to: string; amountMinor: number };
+
+/** A payment as typed into the record-payment form: the amount is still text. */
+export type TypedSettlementDraft = { from: string; to: string; amount: string };
 
 export type RecordSettlementResult = { ok: true; group: Group } | { ok: false; error: string };
 
@@ -55,6 +59,24 @@ export function recordSettlement(
       ],
     },
   };
+}
+
+/**
+ * `recordSettlement` for a payment whose amount a person typed. A wrong amount
+ * is refused with `amountProblem`'s message, the same one the expense form
+ * shows, so the two forms never describe the same mistake two ways.
+ */
+export function recordTypedSettlement(
+  group: Group,
+  draft: TypedSettlementDraft,
+  newId: () => string,
+  now: Date,
+): RecordSettlementResult {
+  const { from, to, amount } = draft;
+  // Two of the same person is the first thing to fix, whatever the amount says.
+  const problem = from === to ? null : amountProblem(amount);
+  if (problem) return { ok: false, error: problem };
+  return recordSettlement(group, { from, to, amountMinor: parseMoney(amount) ?? 0 }, newId, now);
 }
 
 /**

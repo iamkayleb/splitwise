@@ -1,7 +1,7 @@
 import { expenseCategory, isCategory, type Category } from "./categories";
 import { isCalendarDate } from "./dates";
 import { NOTE_MAX_LENGTH, type Expense, type Group } from "./groups";
-import { formatMoney, parseMoney } from "./money";
+import { amountProblem, formatMoney, parseMoney } from "./money";
 import { splitByWeights } from "./split";
 
 export type SplitMode = "equal" | "exact" | "shares" | "percent";
@@ -163,9 +163,11 @@ function validateExpenseDraft(draft: ExpenseDraft, group: ExpenseContext): Valid
     errors.description = "Say what the expense was for.";
   }
 
+  // `amountProblem` finds a problem exactly when `parseMoney` refuses the amount.
   const amountMinor = parseMoney(draft.amount);
-  if (amountMinor === null) {
-    errors.amount = "Enter a positive amount, such as 9000 or 12.50.";
+  const amountError = amountProblem(draft.amount);
+  if (amountError) {
+    errors.amount = amountError;
   }
 
   if (!isCalendarDate(draft.date)) {
