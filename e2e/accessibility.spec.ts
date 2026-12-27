@@ -1,5 +1,5 @@
 import AxeBuilder from "@axe-core/playwright";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 
 /**
  * Accessibility — an axe scan of every screen, with the WCAG 2.1 A and AA
@@ -143,4 +143,71 @@ test("[AC-1] a person's page has no serious or critical accessibility violation"
   await page.getByRole("region", { name: "Balances" }).getByRole("link", { name: "Bayo" }).click();
   await expect(page.getByRole("heading", { level: 1, name: "Bayo" })).toBeVisible();
   await expectNoSeriousViolations(page, "person page");
+});
+
+/**
+ * Presses Tab until one of the elements `target` matches has focus, and fails
+ * if it is not reached within `maxPresses`. Keyboard only: it never clicks and
+ * never calls `focus()`, so an element Tab cannot reach fails the test.
+ */
+async function tabTo(page: Page, target: Locator, maxPresses = 80) {
+  for (let i = 0; i < maxPresses; i++) {
+    await page.keyboard.press("Tab");
+    const focused = await target.evaluateAll((els) =>
+      els.some((el) => el === document.activeElement),
+    );
+    if (focused) return;
+  }
+  throw new Error(`Tab did not reach ${target} within ${maxPresses} presses`);
+}
+
+test('[AC-2] using only the keyboard, a person creates "Lagos trip" with Ada and Bayo, adds "Dinner" ₦9,000 paid by Ada for both, and sees Bayo owes Ada ₦4,500.00', async ({
+  page,
+}) => {
+  await page.goto("/");
+
+  await tabTo(page, page.getByRole("link", { name: "New group" }));
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("heading", { level: 1, name: "New group" })).toBeVisible();
+
+  await tabTo(page, page.getByLabel("Group name"));
+  await page.keyboard.type("Lagos trip");
+  // NGN is the default currency; Tab passes through the currency group.
+  await expect(page.getByRole("radio", { name: /NGN/ })).toBeChecked();
+  await tabTo(page, page.getByLabel("Person 1"));
+  await page.keyboard.type("Ada");
+  await tabTo(page, page.getByLabel("Person 2"));
+  await page.keyboard.type("Bayo");
+  await tabTo(page, page.getByRole("button", { name: "Save group" }));
+  await page.keyboard.press("Enter");
+
+  await expect(page.getByRole("region", { name: "Your groups" })).toBeVisible();
+  await tabTo(page, page.getByRole("link", { name: /Lagos trip/ }));
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("heading", { level: 1, name: "Lagos trip" })).toBeVisible();
+
+  await tabTo(page, page.getByLabel("Description"));
+  await page.keyboard.type("Dinner");
+  await tabTo(page, page.getByLabel("Amount", { exact: true }));
+  await page.keyboard.type("9000");
+
+  // Paid by defaults to the first person and For whom to everyone.
+  await expect(
+    page.getByRole("group", { name: "Paid by" }).getByRole("radio", { name: "Ada" }),
+  ).toBeChecked();
+  const forWhom = page.getByRole("group", { name: "For whom" });
+  await expect(forWhom.getByRole("checkbox", { name: "Ada" })).toBeChecked();
+  await expect(forWhom.getByRole("checkbox", { name: "Bayo" })).toBeChecked();
+
+  await tabTo(page, page.getByRole("button", { name: "Add expense" }));
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("expenses-list").getByText("Dinner")).toBeVisible();
+
+  await expect(page.getByRole("region", { name: "Balances" }).getByRole("listitem")).toHaveText([
+    "Ada is owed ₦4,500.00",
+    "Bayo owes ₦4,500.00",
+  ]);
+  await expect(
+    page.getByRole("region", { name: "Settle up" }).getByTestId("settle-payment"),
+  ).toHaveText(["Bayo pays Ada ₦4,500.00"]);
 });
