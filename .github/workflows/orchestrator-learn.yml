@@ -11,6 +11,10 @@ name: Orchestrator Learn
 #   4. writes the route-weights file the dispatcher and keepalive can read;
 #   5. saves the Brain back to `orchestrator-brain`.
 #
+# Each run builds on the last: a PR already recorded is skipped
+# (`skipped_existing` in the collect step's summary), so the Brain keeps
+# outcomes even after they fall out of the lookback window.
+#
 # A push to a `claude/learning-loop*` branch is a test run: it saves to the
 # `claude/orchestrator-brain-test` branch instead, never the real one.
 
