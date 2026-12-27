@@ -1,8 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 
+import { computeBalances } from "./balances";
 import {
   addPerson,
   createGroup,
+  exampleGroup,
   isInAnExpense,
   MIN_PEOPLE,
   peopleCount,
@@ -532,5 +534,76 @@ describe("isInAnExpense", () => {
     expect(isInAnExpense(group, "p1")).toBe(true);
     expect(isInAnExpense(group, "p2")).toBe(true);
     expect(isInAnExpense(group, "p3")).toBe(false);
+  });
+});
+
+describe("exampleGroup", () => {
+  const example = () => exampleGroup(counter(), "2026-12-27", () => "2026-12-27T09:00:00.000Z");
+
+  it("[AC-3] is Example trip in naira with Ada, Bayo and Chi", () => {
+    const group = example();
+    expect(group.id).toBe("id-1");
+    expect(group.name).toBe("Example trip");
+    expect(group.currency).toBe("NGN");
+    expect(group.people).toEqual([
+      { id: "id-2", name: "Ada" },
+      { id: "id-3", name: "Bayo" },
+      { id: "id-4", name: "Chi" },
+    ]);
+  });
+
+  it("[AC-3] has Dinner, Taxi and Groceries in minor units, paid and shared as described", () => {
+    expect(example().expenses).toEqual([
+      {
+        id: "id-5",
+        description: "Dinner",
+        amountMinor: 900000,
+        paidBy: "id-2",
+        splitBetween: ["id-2", "id-3", "id-4"],
+        date: "2026-12-27",
+        category: "Food and drink",
+        createdAt: "2026-12-27T09:00:00.000Z",
+      },
+      {
+        id: "id-6",
+        description: "Taxi",
+        amountMinor: 300000,
+        paidBy: "id-3",
+        splitBetween: ["id-2", "id-3"],
+        date: "2026-12-27",
+        category: "Transport",
+        createdAt: "2026-12-27T09:00:00.000Z",
+      },
+      {
+        id: "id-7",
+        description: "Groceries",
+        amountMinor: 450000,
+        paidBy: "id-4",
+        splitBetween: ["id-2", "id-3", "id-4"],
+        date: "2026-12-27",
+        category: "Groceries",
+        createdAt: "2026-12-27T09:00:00.000Z",
+      },
+    ]);
+  });
+
+  it("[AC-3] has balances that sum to zero: Bayo owes Ada ₦3,000 and Chi is even", () => {
+    const balances = computeBalances(example());
+    expect([...balances.values()].reduce((sum, minor) => sum + minor, 0)).toBe(0);
+    expect(Object.fromEntries(balances)).toEqual({ "id-2": 300000, "id-3": -300000, "id-4": 0 });
+  });
+
+  it("dates every expense today and has no payments yet", () => {
+    const group = exampleGroup(counter(), "2027-01-05");
+    expect(group.expenses.map((expense) => expense.date)).toEqual([
+      "2027-01-05",
+      "2027-01-05",
+      "2027-01-05",
+    ]);
+    expect(group.settlements).toBeUndefined();
+  });
+
+  it("refuses a day that is not a calendar date, as the expense form would", () => {
+    expect(() => exampleGroup(counter(), "2026-02-30")).toThrow(/Dinner/);
   });
 });

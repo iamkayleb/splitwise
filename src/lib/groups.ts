@@ -1,4 +1,5 @@
 import type { Category } from "./categories";
+import { createExpense } from "./expenses";
 import type { Currency } from "./money";
 
 /**
@@ -149,6 +150,71 @@ export function createGroup(draft: GroupDraft, newId: () => string): CreateGroup
       expenses: [],
     },
   };
+}
+
+/**
+ * The group "Try an example" makes, so a newcomer can see a filled-in group
+ * without typing one: Ada, Bayo and Chi on a trip, with three expenses spent
+ * `today` (`YYYY-MM-DD`). Dinner ₦9,000 paid by Ada for all three, Taxi ₦3,000
+ * paid by Bayo for Ada and Bayo, Groceries ₦4,500 paid by Chi for all three.
+ *
+ * It is built by `createGroup` and `createExpense`, so it passes the checks a
+ * typed-in group does and is an ordinary group from then on. The expenses
+ * share one `createdAt`, so the list shows them in the order above.
+ *
+ * `newId` and `now` are passed in so this stays a pure function and tests can
+ * predict ids.
+ */
+export function exampleGroup(
+  newId: () => string,
+  today: string,
+  now: () => string = () => new Date().toISOString(),
+): Group {
+  const created = createGroup(
+    { name: "Example trip", currency: "NGN", people: ["Ada", "Bayo", "Chi"] },
+    newId,
+  );
+  if (!created.ok) throw new Error("The example group failed its own checks.");
+  const group = created.group;
+  const [ada, bayo, chi] = group.people.map((person) => person.id) as [string, string, string];
+
+  const createdAt = now();
+  const examples = [
+    {
+      description: "Dinner",
+      amount: "9000",
+      category: "Food and drink",
+      paidBy: ada,
+      splitBetween: [ada, bayo, chi],
+    },
+    {
+      description: "Taxi",
+      amount: "3000",
+      category: "Transport",
+      paidBy: bayo,
+      splitBetween: [ada, bayo],
+    },
+    {
+      description: "Groceries",
+      amount: "4500",
+      category: "Groceries",
+      paidBy: chi,
+      splitBetween: [ada, bayo, chi],
+    },
+  ];
+  const expenses = examples.map((example) => {
+    const result = createExpense(
+      { ...example, date: today, note: "", splitMode: "equal", exactAmounts: {}, weights: {} },
+      group,
+      newId,
+      () => createdAt,
+    );
+    if (!result.ok)
+      throw new Error(`The example expense "${example.description}" failed its own checks.`);
+    return result.expense;
+  });
+
+  return { ...group, expenses };
 }
 
 /**
