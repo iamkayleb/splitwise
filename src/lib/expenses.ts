@@ -317,6 +317,19 @@ export function removeExpense(group: Group, expenseId: string): Group {
 }
 
 /**
+ * Returns a new group with a deleted expense added back, leaving the input as it was.
+ *
+ * It goes first, where a new expense goes; the list sorts by date anyway. When
+ * an expense with the same id is already there (Undo pressed twice, or in two
+ * tabs), the group is returned unchanged (the same object), so it is never
+ * counted twice.
+ */
+export function restoreExpense(group: Group, expense: Expense): Group {
+  if (group.expenses.some((existing) => existing.id === expense.id)) return group;
+  return { ...group, expenses: [expense, ...group.expenses] };
+}
+
+/**
  * The day an expense was spent, `YYYY-MM-DD`. An expense saved before dates
  * existed has none, so it falls back to the day it was entered: the date part
  * of `createdAt`, which is in UTC.
