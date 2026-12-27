@@ -8,6 +8,7 @@ import { isSettled } from "./lib/balances";
 import { calendarDate } from "./lib/dates";
 import { removeExpense } from "./lib/expenses";
 import {
+  exampleGroup,
   groupCount,
   peopleCount,
   removeGroup,
@@ -15,6 +16,7 @@ import {
   type Group,
   type Settlement,
 } from "./lib/groups";
+import { newId } from "./lib/id";
 import { formatMoney } from "./lib/money";
 import { removeSettlement } from "./lib/settlements";
 import {
@@ -93,6 +95,14 @@ export function App() {
     saveGroups(next);
     setGroups(next);
     window.location.hash = "#/";
+  }
+
+  function addExample() {
+    const group = exampleGroup(newId, calendarDate(new Date()));
+    const next = [group, ...loadGroups()];
+    saveGroups(next);
+    setGroups(next);
+    window.location.hash = `#/groups/${encodeURIComponent(group.id)}`;
   }
 
   function updateGroup(updated: Group, options: SaveOptions = {}) {
@@ -216,7 +226,14 @@ export function App() {
       />
     );
   }
-  return <Home groups={groups} onRestore={restoreGroups} onClearAll={clearEverything} />;
+  return (
+    <Home
+      groups={groups}
+      onTryExample={addExample}
+      onRestore={restoreGroups}
+      onClearAll={clearEverything}
+    />
+  );
 }
 
 function NewGroupLink() {
@@ -270,6 +287,8 @@ function downloadBackup(groups: Group[]) {
 
 type HomeProps = {
   groups: Group[];
+  /** Saves the example group and opens it. */
+  onTryExample: () => void;
   /** Replaces every group with these. Throws when the browser refuses to store them. */
   onRestore: (groups: Group[]) => void;
   /** Removes every group and the last-group shortcut. Throws when the browser refuses. */
@@ -277,7 +296,7 @@ type HomeProps = {
 };
 
 /** The home screen: the product's promise, then the groups saved on this device. */
-function Home({ groups, onRestore, onClearAll }: HomeProps) {
+function Home({ groups, onTryExample, onRestore, onClearAll }: HomeProps) {
   // Read once on arrival: home is mounted afresh each time a person returns to it.
   const [lastGroupId] = useState(loadLastGroupId);
   const lastGroup = groups.find((group) => group.id === lastGroupId);
@@ -423,10 +442,24 @@ function Home({ groups, onRestore, onClearAll }: HomeProps) {
           >
             No groups yet
           </h2>
-          <p className="mb-4 mt-1 text-ds-sm text-muted">
+          <p className="mt-1 text-ds-sm text-muted">
             Start one for a trip, a flat or a dinner, and name the people who share its costs.
           </p>
-          <NewGroupLink />
+          <ol
+            data-testid="how-it-works"
+            aria-label="How it works"
+            className="my-4 list-inside list-decimal space-y-1 text-ds-sm text-ink"
+          >
+            <li>Make a group and name the people</li>
+            <li>Add what each person paid</li>
+            <li>Settle up in the fewest payments</li>
+          </ol>
+          <div className="flex flex-wrap gap-3">
+            <NewGroupLink />
+            <button type="button" onClick={onTryExample} className={secondaryButtonClass}>
+              Try an example
+            </button>
+          </div>
         </section>
       ) : (
         <section aria-labelledby="groups-heading" className="flex flex-col gap-3">
