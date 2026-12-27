@@ -193,6 +193,7 @@ export function GroupPage({
   // and totals always use every expense.
   const [searchQuery, setSearchQuery] = useState("");
   const [categoryFilter, setCategoryFilter] = useState<Category | "all">("all");
+  const [personFilter, setPersonFilter] = useState<string>("all");
   // Where focus goes once the next render has put that element on the page,
   // because the delete controls it moves between replace one another.
   const focusAfterRender = useRef<string | null>(null);
@@ -260,11 +261,13 @@ export function GroupPage({
   const shownExpenses = filterExpenses(sortExpenses(group.expenses), {
     query: searchQuery,
     category: categoryFilter,
+    person: personFilter,
   });
 
   function clearSearch() {
     setSearchQuery("");
     setCategoryFilter("all");
+    setPersonFilter("all");
     // The "Clear search" button goes away, so focus returns to the search field.
     focusAfterRender.current = "expense-search";
   }

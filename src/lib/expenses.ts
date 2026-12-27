@@ -338,20 +338,29 @@ export function sortExpenses(expenses: Expense[]): Expense[] {
 }
 
 /** What the expense list is narrowed to: text to look for, and one category or all of them. */
-export type ExpenseFilter = { query: string; category: Category | "all" };
+export type ExpenseFilter = {
+  query: string;
+  category: Category | "all";
+  /** A person id: keep only what they paid or have a part in. */
+  person: string | "all";
+};
 
 /**
  * The expenses that match `filter`, in the order they were given. An expense
  * matches when its description or note contains the query, ignoring case and
- * the spaces around the query, and it is in the chosen category (an expense
- * saved before categories existed counts as "Other"). An empty query with
- * "all" keeps everything. A new array; the one passed in is not changed.
+ * the spaces around the query, it is in the chosen category (an expense saved
+ * before categories existed counts as "Other"), and the chosen person paid it
+ * or is in its split. An empty query with "all" for both keeps everything. A
+ * new array; the one passed in is not changed.
  */
 export function filterExpenses(expenses: Expense[], filter: ExpenseFilter): Expense[] {
   const query = filter.query.trim().toLowerCase();
   return expenses.filter(
     (expense) =>
       (filter.category === "all" || expenseCategory(expense) === filter.category) &&
+      (filter.person === "all" ||
+        expense.paidBy === filter.person ||
+        expense.splitBetween.includes(filter.person)) &&
       (!query ||
         expense.description.toLowerCase().includes(query) ||
         (expense.note ?? "").toLowerCase().includes(query)),
