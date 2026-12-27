@@ -11,6 +11,7 @@ import {
   type ExpenseDraft,
 } from "./expenses";
 import type { Expense, Group, Person } from "./groups";
+import { amountProblem } from "./money";
 
 const people: Person[] = [
   { id: "p1", name: "Ada" },
@@ -66,10 +67,11 @@ describe("createExpense", () => {
     });
   });
 
-  it.each(["", "0", "-3", "abc", "1.234"])("refuses invalid amount %j", (amount) => {
+  it.each(["", "0", "-3", "abc", "1.234", "1000000001"])("refuses invalid amount %j", (amount) => {
     const result = createExpense(draft({ amount }), lagos, () => "e1");
     expect(result.ok).toBe(false);
-    expect(!result.ok && result.errors.amount).toMatch(/positive amount/i);
+    expect(!result.ok && result.errors.amount).toBe(amountProblem(amount));
+    expect(amountProblem(amount)).not.toBeNull();
   });
 
   it("refuses when nobody is selected under For whom", () => {

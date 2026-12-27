@@ -5,6 +5,7 @@ import type { Expense, Group, Settlement } from "./groups";
 import {
   recordAllSettlements,
   recordSettlement,
+  recordTypedSettlement,
   removeSettlement,
   sortSettlements,
 } from "./settlements";
@@ -107,6 +108,38 @@ describe("recordSettlement", () => {
         error: "Choose people in this group.",
       });
     }
+  });
+});
+
+describe("recordTypedSettlement", () => {
+  it("records a typed amount as minor units", () => {
+    const typed = recordTypedSettlement(
+      lagosTrip(),
+      { from: "bayo", to: "ada", amount: "3,000.50" },
+      newId,
+      now,
+    );
+    expect(typed).toEqual(
+      recordSettlement(lagosTrip(), { from: "bayo", to: "ada", amountMinor: 300050 }, newId, now),
+    );
+  });
+
+  it.each([
+    ["", "Enter an amount."],
+    ["0", "Enter an amount greater than zero."],
+    ["12.505", "Use at most two decimal places."],
+    ["₦500", "Use digits only, such as 9000 or 12.50."],
+    ["1000000001", "That amount is too large."],
+  ])("refuses %j with amountProblem's message", (amount, error) => {
+    expect(
+      recordTypedSettlement(lagosTrip(), { from: "bayo", to: "ada", amount }, newId, now),
+    ).toEqual({ ok: false, error });
+  });
+
+  it("asks for two different people before looking at the amount", () => {
+    expect(
+      recordTypedSettlement(lagosTrip(), { from: "ada", to: "ada", amount: "" }, newId, now),
+    ).toEqual({ ok: false, error: "Choose two different people." });
   });
 });
 

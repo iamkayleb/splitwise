@@ -82,14 +82,20 @@ test.describe("[AC-3] adding an expense is refused, saying what to fix, and noth
     expect(await storedExpenses(page)).toEqual([]);
   });
 
-  for (const amount of ["", "0", "-3", "abc", "1.234"]) {
+  for (const [amount, message] of [
+    ["", "Enter an amount."],
+    ["0", "Enter an amount greater than zero."],
+    ["-3", "Enter an amount greater than zero."],
+    ["abc", "Use digits only, such as 9000 or 12.50."],
+    ["1.234", "Use at most two decimal places."],
+  ] as const) {
     test(`[AC-3] when the amount is invalid (${JSON.stringify(amount)})`, async ({ page }) => {
       await createAndOpenLagosTrip(page);
       await page.getByLabel("Description").fill("Dinner");
       await page.getByLabel("Amount", { exact: true }).fill(amount);
       await page.getByRole("button", { name: "Add expense" }).click();
 
-      await expect(page.getByRole("alert")).toHaveText(/positive amount/i);
+      await expect(page.getByRole("alert")).toHaveText(message);
       await expect(page.getByTestId("expenses-empty")).toBeVisible();
       await expect(page.getByTestId("expenses-list")).toHaveCount(0);
       expect(await storedExpenses(page)).toEqual([]);
