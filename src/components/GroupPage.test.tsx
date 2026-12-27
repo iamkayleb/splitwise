@@ -1075,6 +1075,59 @@ describe("GroupPage", () => {
 
       expect(screen.getByRole("alert").textContent).toMatch(/not deleted/);
     });
+
+    function deleteTaxi() {
+      fireEvent.click(screen.getByRole("button", { name: "Delete Taxi" }));
+      fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    }
+
+    const undoStatus = () =>
+      within(screen.getByRole("region", { name: "Expenses" })).getByRole("status");
+
+    it("says what was deleted and puts it back through onAddExpense on Undo", () => {
+      const onAddExpense = vi.fn();
+      renderGroupPage(withTwo, { onAddExpense });
+      expect(undoStatus().textContent).toBe("");
+      expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
+
+      deleteTaxi();
+      expect(undoStatus().textContent).toBe("Deleted “Taxi”.");
+      fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+
+      expect(onAddExpense).toHaveBeenCalledWith("g1", expense("e2", "Taxi"));
+      expect(undoStatus().textContent).toBe("");
+      expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
+      expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Expenses" }));
+    });
+
+    it("drops the notice and Undo after ten seconds", () => {
+      vi.useFakeTimers();
+      try {
+        renderGroupPage(withTwo);
+        deleteTaxi();
+
+        act(() => vi.advanceTimersByTime(9_999));
+        expect(screen.getByRole("button", { name: "Undo" })).toBeTruthy();
+        act(() => vi.advanceTimersByTime(1));
+        expect(undoStatus().textContent).toBe("");
+        expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("keeps Undo and says so when the browser refuses to store the restored expense", () => {
+      renderGroupPage(withTwo, {
+        onAddExpense: () => {
+          throw new Error("QuotaExceededError");
+        },
+      });
+      deleteTaxi();
+      fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+
+      expect(screen.getByRole("alert").textContent).toMatch(/not put back/);
+      expect(screen.getByRole("button", { name: "Undo" })).toBeTruthy();
+    });
   });
 
   describe("recording a payment", () => {
@@ -1363,6 +1416,9 @@ describe("GroupPage", () => {
   });
 
   describe("Copy summary", () => {
+    // Settle up's own status line: the Expenses section has one too, for Undo.
+    const copyStatus = () =>
+      within(screen.getByRole("region", { name: "Settle up" })).getByRole("status");
     const withDinner: Group = {
       ...group,
       expenses: [
@@ -1398,11 +1454,11 @@ describe("GroupPage", () => {
       stubClipboard({ writeText });
       renderGroupPage(withDinner);
 
-      expect(screen.getByRole("status").textContent).toBe("");
+      expect(copyStatus().textContent).toBe("");
       await pressCopy();
 
       expect(writeText).toHaveBeenCalledWith(groupSummary(withDinner));
-      expect(screen.getByRole("status").textContent).toBe("Summary copied");
+      expect(copyStatus().textContent).toBe("Summary copied");
       expect(screen.queryByLabelText("Summary")).toBeNull();
     });
 
@@ -1410,7 +1466,7 @@ describe("GroupPage", () => {
       stubClipboard({ writeText: vi.fn().mockResolvedValue(undefined) });
       const { rerender } = renderGroupPage(withDinner);
       await pressCopy();
-      expect(screen.getByRole("status").textContent).toBe("Summary copied");
+      expect(copyStatus().textContent).toBe("Summary copied");
 
       const withTaxi: Group = {
         ...withDinner,
@@ -1438,7 +1494,7 @@ describe("GroupPage", () => {
           onDeleteGroup={vi.fn()}
         />,
       );
-      expect(screen.getByRole("status").textContent).toBe("");
+      expect(copyStatus().textContent).toBe("");
     });
 
     it("shows the summary in a read-only text box when the clipboard write fails", async () => {
@@ -1450,7 +1506,7 @@ describe("GroupPage", () => {
       expect(box.tagName).toBe("TEXTAREA");
       expect(box.readOnly).toBe(true);
       expect(box.value).toBe(groupSummary(withDinner));
-      expect(screen.getByRole("status").textContent).toMatch(/copy it yourself/);
+      expect(copyStatus().textContent).toMatch(/copy it yourself/);
     });
 
     it("shows the summary in a read-only text box when there is no clipboard", async () => {
@@ -1474,7 +1530,7 @@ describe("GroupPage", () => {
 
       await pressCopy();
       expect(screen.queryByLabelText("Summary")).toBeNull();
-      expect(screen.getByRole("status").textContent).toBe("Summary copied");
+      expect(copyStatus().textContent).toBe("Summary copied");
     });
   });
 

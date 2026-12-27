@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
 
+import { computeBalances } from "./balances";
 import { CATEGORIES } from "./categories";
 import {
   createExpense,
   expenseDate,
   filterExpenses,
   removeExpense,
+  restoreExpense,
   sortExpenses,
   updateExpense,
   type ExpenseDraft,
@@ -153,6 +155,83 @@ describe("removeExpense", () => {
   it("removes the last expense, leaving an empty list", () => {
     const only = { ...group(), expenses: [expense("e1", "Dinner")] };
     expect(removeExpense(only, "e1").expenses).toEqual([]);
+  });
+});
+
+describe("restoreExpense", () => {
+  const dinner: Expense = {
+    id: "e1",
+    description: "Dinner",
+    amountMinor: 900000,
+    paidBy: "p1",
+    splitBetween: ["p1", "p2", "p3"],
+    date: "2026-12-20",
+    category: "Food and drink",
+    note: "Jollof and suya",
+    createdAt: "2026-12-20T19:00:00.000Z",
+  };
+  const taxi: Expense = {
+    id: "e2",
+    description: "Taxi",
+    amountMinor: 300000,
+    paidBy: "p2",
+    splitBetween: ["p1", "p2"],
+    shares: { p1: 100000, p2: 200000 },
+    createdAt: "2026-12-21T08:00:00.000Z",
+  };
+
+  const group = (): Group => ({
+    id: "g1",
+    name: "Lagos trip",
+    currency: "NGN",
+    people,
+    expenses: [dinner, taxi],
+  });
+
+  it("[AC-3] gives back an expense equal to the one removeExpense took away", () => {
+    const original = group();
+    const restored = restoreExpense(removeExpense(original, "e1"), dinner);
+
+    expect(restored.expenses.find((e) => e.id === "e1")).toEqual(dinner);
+    expect(restored.expenses).toHaveLength(original.expenses.length);
+    expect([...restored.expenses].sort((a, b) => a.id.localeCompare(b.id))).toEqual(
+      original.expenses,
+    );
+  });
+
+  it("[AC-3] brings the balances back to the original group's", () => {
+    const original = group();
+    const removed = removeExpense(original, "e1");
+    expect(computeBalances(removed)).not.toEqual(computeBalances(original));
+
+    const restored = restoreExpense(removed, dinner);
+    expect(computeBalances(restored)).toEqual(computeBalances(original));
+  });
+
+  it("[AC-3] changes nothing when the expense is already there", () => {
+    const input = group();
+    const result = restoreExpense(input, dinner);
+    expect(result).toBe(input);
+    expect(result).toEqual(group());
+  });
+
+  it("[AC-3] restoring twice counts the expense once", () => {
+    const removed = removeExpense(group(), "e2");
+    const once = restoreExpense(removed, taxi);
+    expect(restoreExpense(once, taxi)).toBe(once);
+    expect(once.expenses.filter((e) => e.id === "e2")).toHaveLength(1);
+  });
+
+  it("does not change the group passed in", () => {
+    const input = removeExpense(group(), "e1");
+    const snapshot = structuredClone(input);
+    const originalExpenses = input.expenses;
+
+    const result = restoreExpense(input, dinner);
+
+    expect(input).toEqual(snapshot);
+    expect(input.expenses).toBe(originalExpenses);
+    expect(result).not.toBe(input);
   });
 });
 
