@@ -18,6 +18,7 @@ import {
   parseShares,
   sortExpenses,
   updateExpense,
+  type ExpenseDraft,
   type ExpenseDraftErrors,
   type SplitMode,
 } from "../lib/expenses";
@@ -38,6 +39,7 @@ import {
   sortSettlements,
 } from "../lib/settlements";
 import { spendingByPerson } from "../lib/spending";
+import { clearDraft, loadDraft, saveDraft } from "../lib/storage";
 import { groupSummary } from "../lib/summary";
 import { expenseCount, spendingByMonth } from "../lib/totals";
 import { GroupNotFound } from "./GroupNotFound";
@@ -100,6 +102,36 @@ function recordAllQuestion(payments: Payment[], currency: Group["currency"]): st
   return `Record ${count} totalling ${formatMoney(total, currency)}?`;
 }
 
+/**
+ * True once something has been typed into the add form. A form left as it
+ * opened is not kept, so coming back to it does not claim an expense was started.
+ */
+function draftStarted(draft: ExpenseDraft): boolean {
+  return (
+    draft.description.trim() !== "" ||
+    draft.amount.trim() !== "" ||
+    draft.note.trim() !== "" ||
+    Object.values(draft.exactAmounts).some((part) => part.trim() !== "") ||
+    Object.values(draft.weights).some((part) => part.trim() !== "")
+  );
+}
+
+/**
+ * The expense started in this group, if one was kept, with anyone since removed
+ * from the group left out of it.
+ */
+function keptDraft(group: Group | undefined): ExpenseDraft | null {
+  if (!group) return null;
+  const draft = loadDraft(group.id);
+  if (!draft) return null;
+  const ids = new Set(group.people.map((person) => person.id));
+  return {
+    ...draft,
+    paidBy: ids.has(draft.paidBy) ? draft.paidBy : (group.people[0]?.id ?? ""),
+    splitBetween: draft.splitBetween.filter((id) => ids.has(id)),
+  };
+}
+
 /** The `#/groups/<id>` screen: see who is owed and who owes, add an expense, see the expenses. */
 export function GroupPage({
   group,
@@ -111,20 +143,27 @@ export function GroupPage({
   onDeletePayment,
   onDeleteGroup,
 }: Props) {
-  const [description, setDescription] = useState("");
-  const [amount, setAmount] = useState("");
-  const [date, setDate] = useState(() => calendarDate(new Date()));
-  const [category, setCategory] = useState<string>(DEFAULT_CATEGORY);
-  const [note, setNote] = useState("");
-  const [paidBy, setPaidBy] = useState(() => group?.people[0]?.id ?? "");
+  // The expense started here before the person last left the page, read once
+  // so the add form opens with it.
+  const [kept] = useState(() => keptDraft(group));
+  // True while the form shows a kept expense, until it is added or discarded.
+  const [showKeptNote, setShowKeptNote] = useState(kept !== null);
+  const [description, setDescription] = useState(kept?.description ?? "");
+  const [amount, setAmount] = useState(kept?.amount ?? "");
+  const [date, setDate] = useState(() => kept?.date ?? calendarDate(new Date()));
+  const [category, setCategory] = useState<string>(kept?.category ?? DEFAULT_CATEGORY);
+  const [note, setNote] = useState(kept?.note ?? "");
+  const [paidBy, setPaidBy] = useState(() => kept?.paidBy ?? group?.people[0]?.id ?? "");
   const [splitBetween, setSplitBetween] = useState<string[]>(
-    () => group?.people.map((person) => person.id) ?? [],
+    () => kept?.splitBetween ?? group?.people.map((person) => person.id) ?? [],
   );
-  const [splitMode, setSplitMode] = useState<SplitMode>("equal");
+  const [splitMode, setSplitMode] = useState<SplitMode>(kept?.splitMode ?? "equal");
   // Person id → the part typed for them under "Exact amounts".
-  const [exactAmounts, setExactAmounts] = useState<Record<string, string>>({});
+  const [exactAmounts, setExactAmounts] = useState<Record<string, string>>(
+    kept?.exactAmounts ?? {},
+  );
   // Person id → the shares or percentage typed for them under "By shares" or "By percent".
-  const [weights, setWeights] = useState<Record<string, string>>({});
+  const [weights, setWeights] = useState<Record<string, string>>(kept?.weights ?? {});
   const [editingExpense, setEditingExpense] = useState<Expense | null>(null);
   const [errors, setErrors] = useState<ExpenseDraftErrors>({});
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -163,6 +202,40 @@ export function GroupPage({
     document.getElementById(focusAfterRender.current)?.focus();
     focusAfterRender.current = null;
   });
+
+  // Keeps what is typed in the add form, so leaving the page does not lose it.
+  // Not while editing: the form then holds an expense that is already saved.
+  const groupId = group?.id;
+  useEffect(() => {
+    if (groupId === undefined || editingExpense) return;
+    const draft: ExpenseDraft = {
+      description,
+      amount,
+      date,
+      category,
+      note,
+      paidBy,
+      splitBetween,
+      splitMode,
+      exactAmounts,
+      weights,
+    };
+    if (draftStarted(draft)) saveDraft(groupId, draft);
+    else clearDraft(groupId);
+  }, [
+    groupId,
+    editingExpense,
+    description,
+    amount,
+    date,
+    category,
+    note,
+    paidBy,
+    splitBetween,
+    splitMode,
+    exactAmounts,
+    weights,
+  ]);
 
   if (!group) return <GroupNotFound />;
 
@@ -258,6 +331,7 @@ export function GroupPage({
   }
 
   function resetForm(targetGroup: Group) {
+    setShowKeptNote(false);
     setEditingExpense(null);
     setDescription("");
     setAmount("");
@@ -276,6 +350,7 @@ export function GroupPage({
   function startEdit(expense: Expense) {
     setConfirmingId(null);
     setDeleteError(null);
+    setShowKeptNote(false);
     setEditingExpense(expense);
     setDescription(expense.description);
     setAmount(formatMoneyInput(expense.amountMinor));
@@ -293,6 +368,14 @@ export function GroupPage({
     setWeights({});
     setErrors({});
     setSaveError(null);
+    focusAfterRender.current = "expense-description";
+  }
+
+  function discardDraft() {
+    if (!group) return;
+    clearDraft(group.id);
+    resetForm(group);
+    // The note, and the button that had focus, are gone after the next render.
     focusAfterRender.current = "expense-description";
   }
 
@@ -349,6 +432,7 @@ export function GroupPage({
         onEditExpense(group.id, result.expense);
       } else {
         onAddExpense(group.id, result.expense);
+        clearDraft(group.id);
       }
       resetForm(group);
     } catch {
@@ -976,6 +1060,18 @@ export function GroupPage({
         <h2 id="add-expense-heading" className="mb-4 font-heading text-lg text-ink">
           {editingExpense ? "Edit expense" : "Add expense"}
         </h2>
+
+        {showKeptNote && (
+          <div
+            data-testid="kept-draft"
+            className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-card border border-row bg-input p-card"
+          >
+            <p className="text-ds-sm text-ink">We kept the expense you started.</p>
+            <button type="button" onClick={discardDraft} className={secondaryLinkClass}>
+              Discard
+            </button>
+          </div>
+        )}
 
         <form noValidate onSubmit={submit} className="flex flex-col gap-4">
           <div className="space-y-2">

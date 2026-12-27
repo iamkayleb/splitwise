@@ -1,13 +1,18 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import type { ExpenseDraft } from "./expenses";
 import type { Group } from "./groups";
 import {
   clearAllData,
+  clearDraft,
+  DRAFT_KEY_PREFIX,
   LAST_GROUP_KEY,
+  loadDraft,
   loadGroups,
   loadLastGroupId,
   parseGroupsJson,
+  saveDraft,
   saveGroups,
   saveLastGroupId,
   serializeGroups,
@@ -48,6 +53,7 @@ const flat: Group = {
 
 afterEach(() => {
   localStorage.clear();
+  sessionStorage.clear();
   vi.restoreAllMocks();
 });
 
@@ -473,5 +479,89 @@ describe("clear all data", () => {
     });
     expect(() => clearAllData()).toThrow("SecurityError");
     expect(loadGroups()).toEqual([lagos]);
+  });
+});
+
+describe("expense draft", () => {
+  const dinner: ExpenseDraft = {
+    description: "Dinner",
+    amount: "9000",
+    date: "2026-12-20",
+    category: "Food and drink",
+    note: "",
+    paidBy: "p1",
+    splitBetween: ["p1", "p2"],
+    splitMode: "exact",
+    exactAmounts: { p1: "4000", p2: "5000" },
+    weights: {},
+  };
+
+  it("[AC-3] loads a saved draft back equal", () => {
+    saveDraft("g1", dinner);
+    expect(loadDraft("g1")).toEqual(dinner);
+  });
+
+  it("[AC-3] keeps the drafts of two groups apart", () => {
+    const rent: ExpenseDraft = { ...dinner, description: "Rent", amount: "1200", paidBy: "p4" };
+    saveDraft("g1", dinner);
+    saveDraft("g2", rent);
+    expect(loadDraft("g1")).toEqual(dinner);
+    expect(loadDraft("g2")).toEqual(rent);
+    clearDraft("g1");
+    expect(loadDraft("g1")).toBeNull();
+    expect(loadDraft("g2")).toEqual(rent);
+  });
+
+  it("[AC-3] clearDraft removes it", () => {
+    saveDraft("g1", dinner);
+    clearDraft("g1");
+    expect(loadDraft("g1")).toBeNull();
+    expect(sessionStorage.getItem(DRAFT_KEY_PREFIX + "g1")).toBeNull();
+  });
+
+  it("[AC-3] loads a corrupted stored value as null", () => {
+    sessionStorage.setItem(DRAFT_KEY_PREFIX + "g1", "{not json");
+    expect(loadDraft("g1")).toBeNull();
+    for (const bad of [
+      null,
+      "Dinner",
+      [],
+      { ...dinner, amount: 9000 },
+      { ...dinner, splitBetween: "p1" },
+      { ...dinner, splitMode: "halves" },
+      { ...dinner, exactAmounts: { p1: 4000 } },
+      { description: "Dinner", amount: "9000" },
+    ]) {
+      sessionStorage.setItem(DRAFT_KEY_PREFIX + "g1", JSON.stringify(bad));
+      expect(loadDraft("g1")).toBeNull();
+    }
+  });
+
+  it("reads null when nothing was started in the group", () => {
+    expect(loadDraft("g1")).toBeNull();
+  });
+
+  it("keeps drafts in sessionStorage, leaving the saved groups alone", () => {
+    saveGroups([lagos]);
+    saveDraft("g1", dinner);
+    expect(localStorage.getItem(DRAFT_KEY_PREFIX + "g1")).toBeNull();
+    expect(sessionStorage.getItem(DRAFT_KEY_PREFIX + "g1")).not.toBeNull();
+    expect(loadGroups()).toEqual([lagos]);
+  });
+
+  it("neither throws nor keeps anything when the browser refuses storage", () => {
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new Error("QuotaExceededError");
+    });
+    expect(() => saveDraft("g1", dinner)).not.toThrow();
+    expect(loadDraft("g1")).toBeNull();
+    vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+      throw new Error("SecurityError");
+    });
+    expect(loadDraft("g1")).toBeNull();
+    vi.spyOn(Storage.prototype, "removeItem").mockImplementation(() => {
+      throw new Error("SecurityError");
+    });
+    expect(() => clearDraft("g1")).not.toThrow();
   });
 });

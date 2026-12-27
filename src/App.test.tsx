@@ -10,6 +10,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   cleanup();
   localStorage.clear();
+  sessionStorage.clear();
   window.location.hash = "";
 });
 
