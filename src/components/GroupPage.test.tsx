@@ -720,6 +720,25 @@ describe("GroupPage", () => {
       renderGroupPage(group);
       expect(screen.queryByLabelText("Search expenses")).toBeNull();
       expect(screen.queryByLabelText("Filter by category")).toBeNull();
+      expect(screen.queryByLabelText("Filter by person")).toBeNull();
+    });
+
+    it("filters by person, keeping what they paid or have a part in", () => {
+      renderGroupPage(trip);
+      const person = screen.getByLabelText("Filter by person") as HTMLSelectElement;
+      expect(person.value).toBe("all");
+      expect(
+        within(person)
+          .getAllByRole("option")
+          .map((o) => o.textContent),
+      ).toEqual(["Everyone", "Ada", "Bayo", "Chi"]);
+
+      // Bayo paid dinner and has a part in every expense; Chi is in none.
+      fireEvent.change(person, { target: { value: "p2" } });
+      expect(shownDescriptions()).toEqual(["Taxi home", "Dinner", "Taxi to airport"]);
+
+      fireEvent.change(person, { target: { value: "p3" } });
+      expect(screen.getByText("No expenses match.")).toBeTruthy();
     });
 
     it("shows only expenses whose description or note contains the search, ignoring case", () => {
@@ -745,11 +764,13 @@ describe("GroupPage", () => {
       expect(screen.getByTestId("balances-list").textContent).toBe(balancesBefore);
     });
 
-    it("says when nothing matches, and Clear search resets both and returns focus", () => {
+    it("says when nothing matches, and Clear search resets every filter and returns focus", () => {
       renderGroupPage(trip);
       const search = screen.getByLabelText("Search expenses") as HTMLInputElement;
       const filter = screen.getByLabelText("Filter by category") as HTMLSelectElement;
+      const person = screen.getByLabelText("Filter by person") as HTMLSelectElement;
       fireEvent.change(filter, { target: { value: "Transport" } });
+      fireEvent.change(person, { target: { value: "p1" } });
       fireEvent.change(search, { target: { value: "hotel" } });
 
       expect(screen.queryByTestId("expenses-list")).toBeNull();
@@ -759,6 +780,7 @@ describe("GroupPage", () => {
 
       expect(search.value).toBe("");
       expect(filter.value).toBe("all");
+      expect(person.value).toBe("all");
       expect(shownDescriptions()).toEqual(["Taxi home", "Dinner", "Taxi to airport"]);
       expect(document.activeElement).toBe(search);
     });

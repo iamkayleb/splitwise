@@ -1439,7 +1439,7 @@ export function GroupPage({
         )}
         {group.expenses.length > 0 && (
           <div role="search" aria-label="Expenses" className="grid grid-cols-2 gap-3">
-            <div className="space-y-2">
+            <div className="col-span-2 space-y-2">
               <label htmlFor="expense-search" className="block text-ds-sm font-semibold text-ink">
                 Search expenses
               </label>
@@ -1475,6 +1475,27 @@ export function GroupPage({
                 ))}
               </select>
             </div>
+            <div className="space-y-2">
+              <label
+                htmlFor="expense-person-filter"
+                className="block text-ds-sm font-semibold text-ink"
+              >
+                Filter by person
+              </label>
+              <select
+                id="expense-person-filter"
+                value={personFilter}
+                onChange={(e) => setPersonFilter(e.target.value)}
+                className={inputClass}
+              >
+                <option value="all">Everyone</option>
+                {group.people.map((person) => (
+                  <option key={person.id} value={person.id}>
+                    {person.name}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
         )}
         {group.expenses.length === 0 ? (
@@ -1495,7 +1516,8 @@ export function GroupPage({
             <div>
               <p className="text-ds-base font-semibold text-ink">No expenses match.</p>
               <p className="mt-1 text-ds-sm text-muted">
-                Try other words or another category, or clear the search to see every expense.
+                Try other words, another category or another person, or clear the search to see
+                every expense.
               </p>
             </div>
             <button type="button" onClick={clearSearch} className={secondaryLinkClass}>
