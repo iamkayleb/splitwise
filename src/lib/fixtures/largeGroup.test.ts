@@ -24,7 +24,11 @@ describe("largeGroup", () => {
   it("finds exactly one expense by each description", () => {
     const { expenses } = largeGroup();
     for (const expense of expenses) {
-      const found = filterExpenses(expenses, { query: expense.description, category: "all" });
+      const found = filterExpenses(expenses, {
+        query: expense.description,
+        category: "all",
+        person: "all",
+      });
       expect(found.map((match) => match.id)).toEqual([expense.id]);
     }
   });

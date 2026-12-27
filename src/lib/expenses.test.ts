@@ -753,34 +753,42 @@ describe("filterExpenses", () => {
   const trip = [taxiOut, dinner, taxiHome, tip];
 
   it("[AC-4] matches the description ignoring case", () => {
-    expect(filterExpenses(trip, { query: "taxi", category: "all" })).toEqual([
+    expect(filterExpenses(trip, { query: "taxi", category: "all", person: "all" })).toEqual([
       taxiOut,
       taxiHome,
       tip,
     ]);
-    expect(filterExpenses(trip, { query: "DINNER", category: "all" })).toEqual([dinner]);
+    expect(filterExpenses(trip, { query: "DINNER", category: "all", person: "all" })).toEqual([
+      dinner,
+    ]);
   });
 
   it("[AC-4] matches the note ignoring case", () => {
-    expect(filterExpenses(trip, { query: "BIRTHday", category: "all" })).toEqual([dinner]);
+    expect(filterExpenses(trip, { query: "BIRTHday", category: "all", person: "all" })).toEqual([
+      dinner,
+    ]);
   });
 
   it("[AC-4] keeps only the chosen category, counting an expense without one as Other", () => {
-    expect(filterExpenses(trip, { query: "", category: "Food and drink" })).toEqual([dinner]);
-    expect(filterExpenses(trip, { query: "", category: "Other" })).toEqual([tip]);
+    expect(filterExpenses(trip, { query: "", category: "Food and drink", person: "all" })).toEqual([
+      dinner,
+    ]);
+    expect(filterExpenses(trip, { query: "", category: "Other", person: "all" })).toEqual([tip]);
   });
 
   it("[AC-4] combines the text and the category", () => {
-    expect(filterExpenses(trip, { query: "taxi", category: "Transport" })).toEqual([
+    expect(filterExpenses(trip, { query: "taxi", category: "Transport", person: "all" })).toEqual([
       taxiOut,
       taxiHome,
     ]);
-    expect(filterExpenses(trip, { query: "taxi", category: "Food and drink" })).toEqual([]);
+    expect(
+      filterExpenses(trip, { query: "taxi", category: "Food and drink", person: "all" }),
+    ).toEqual([]);
   });
 
   it("[AC-4] keeps the order the expenses were given in", () => {
     const reversed = [...trip].reverse();
-    expect(filterExpenses(reversed, { query: "taxi", category: "all" })).toEqual([
+    expect(filterExpenses(reversed, { query: "taxi", category: "all", person: "all" })).toEqual([
       tip,
       taxiHome,
       taxiOut,
@@ -788,13 +796,84 @@ describe("filterExpenses", () => {
   });
 
   it("[AC-4] returns everything for an empty or blank query with all", () => {
-    expect(filterExpenses(trip, { query: "", category: "all" })).toEqual(trip);
-    expect(filterExpenses(trip, { query: "   ", category: "all" })).toEqual(trip);
+    expect(filterExpenses(trip, { query: "", category: "all", person: "all" })).toEqual(trip);
+    expect(filterExpenses(trip, { query: "   ", category: "all", person: "all" })).toEqual(trip);
+  });
+
+  describe("by person", () => {
+    // Ada paid dinner for all three, Bayo paid the taxi for Ada and himself, and
+    // Chi paid for snacks only she had.
+    const lagosDinner = expense("d", {
+      description: "Dinner",
+      category: "Food and drink",
+      paidBy: "ada",
+      splitBetween: ["ada", "bayo", "chi"],
+    });
+    const lagosTaxi = expense("t", {
+      description: "Taxi",
+      category: "Transport",
+      paidBy: "bayo",
+      splitBetween: ["ada", "bayo"],
+    });
+    const lagosSnacks = expense("s", {
+      description: "Snacks",
+      category: "Food and drink",
+      paidBy: "chi",
+      splitBetween: ["chi"],
+    });
+    // Ada paid for a gift for Bayo and Chi and has no part in it.
+    const gift = expense("g", {
+      description: "Gift",
+      paidBy: "ada",
+      splitBetween: ["bayo", "chi"],
+    });
+    const lagos = [lagosDinner, lagosTaxi, lagosSnacks, gift];
+
+    it("[AC-3] keeps an expense the person paid even when they have no part in it", () => {
+      expect(filterExpenses([gift], { query: "", category: "all", person: "ada" })).toEqual([gift]);
+    });
+
+    it("[AC-3] keeps an expense the person has a part in but did not pay", () => {
+      expect(filterExpenses([lagosTaxi], { query: "", category: "all", person: "ada" })).toEqual([
+        lagosTaxi,
+      ]);
+    });
+
+    it("[AC-3] drops an expense the person neither paid nor has a part in", () => {
+      expect(filterExpenses([lagosTaxi], { query: "", category: "all", person: "chi" })).toEqual(
+        [],
+      );
+      expect(filterExpenses(lagos, { query: "", category: "all", person: "chi" })).toEqual([
+        lagosDinner,
+        lagosSnacks,
+        gift,
+      ]);
+    });
+
+    it('[AC-3] keeps everyone\'s expenses for "all"', () => {
+      expect(filterExpenses(lagos, { query: "", category: "all", person: "all" })).toEqual(lagos);
+    });
+
+    it("[AC-3] combines the person with the text and the category", () => {
+      expect(filterExpenses(lagos, { query: "snack", category: "all", person: "chi" })).toEqual([
+        lagosSnacks,
+      ]);
+      expect(filterExpenses(lagos, { query: "taxi", category: "all", person: "chi" })).toEqual([]);
+      expect(
+        filterExpenses(lagos, { query: "", category: "Food and drink", person: "chi" }),
+      ).toEqual([lagosDinner, lagosSnacks]);
+      expect(
+        filterExpenses(lagos, { query: "", category: "Food and drink", person: "bayo" }),
+      ).toEqual([lagosDinner]);
+      expect(
+        filterExpenses(lagos, { query: "dinner", category: "Transport", person: "ada" }),
+      ).toEqual([]);
+    });
   });
 
   it("returns nothing when no expense matches, and leaves the input as it was", () => {
     const snapshot = structuredClone(trip);
-    expect(filterExpenses(trip, { query: "hotel", category: "all" })).toEqual([]);
+    expect(filterExpenses(trip, { query: "hotel", category: "all", person: "all" })).toEqual([]);
     expect(trip).toEqual(snapshot);
   });
 });
