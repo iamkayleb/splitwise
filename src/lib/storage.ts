@@ -1,6 +1,7 @@
 import { NOTE_MAX_LENGTH, type Expense, type Group, type Person, type Settlement } from "./groups";
 import { isCategory } from "./categories";
 import { isCalendarDate } from "./dates";
+import type { ExpenseDraft } from "./expenses";
 import { isCurrency } from "./money";
 
 export type { Expense, Group, Person, Settlement };
@@ -244,4 +245,104 @@ export function clearAllData(): void {
   if (!target) throw new Error("This browser is not letting Fairshare change anything.");
   target.removeItem(LAST_GROUP_KEY);
   target.removeItem(STORAGE_KEY);
+}
+
+export const DRAFT_KEY_PREFIX = "fairshare:draft:";
+
+const SPLIT_MODES: readonly string[] = ["equal", "exact", "shares", "percent"];
+
+function draftKey(groupId: string): string {
+  return DRAFT_KEY_PREFIX + groupId;
+}
+
+function sessionStore(): Storage | null {
+  try {
+    return globalThis.sessionStorage ?? null;
+  } catch {
+    // Some browsers throw on access when storage is disabled.
+    return null;
+  }
+}
+
+function isTypedRecord(value: unknown): value is Record<string, string> {
+  return isRecord(value) && Object.values(value).every((part) => typeof part === "string");
+}
+
+/**
+ * Only the shape is checked, not whether the expense would save: a draft is
+ * half-typed by nature, and `createExpense` judges it when the person adds it.
+ */
+function parseDraft(value: unknown): ExpenseDraft | null {
+  if (
+    !isRecord(value) ||
+    typeof value.description !== "string" ||
+    typeof value.amount !== "string" ||
+    typeof value.date !== "string" ||
+    typeof value.category !== "string" ||
+    typeof value.note !== "string" ||
+    typeof value.paidBy !== "string" ||
+    !Array.isArray(value.splitBetween) ||
+    !value.splitBetween.every((id) => typeof id === "string") ||
+    typeof value.splitMode !== "string" ||
+    !SPLIT_MODES.includes(value.splitMode) ||
+    !isTypedRecord(value.exactAmounts) ||
+    !isTypedRecord(value.weights)
+  ) {
+    return null;
+  }
+  return {
+    description: value.description,
+    amount: value.amount,
+    date: value.date,
+    category: value.category,
+    note: value.note,
+    paidBy: value.paidBy,
+    splitBetween: value.splitBetween as string[],
+    splitMode: value.splitMode as ExpenseDraft["splitMode"],
+    exactAmounts: value.exactAmounts,
+    weights: value.weights,
+  };
+}
+
+/**
+ * Keeps the expense a person has started typing in a group, so leaving the
+ * group page and coming back does not lose it. Kept in sessionStorage, under a
+ * key per group: it lasts as long as the tab, which is as long as a half-typed
+ * expense is worth keeping. A convenience, not saved data, so a browser that
+ * refuses to store it is ignored rather than reported.
+ */
+export function saveDraft(groupId: string, draft: ExpenseDraft): void {
+  try {
+    sessionStore()?.setItem(draftKey(groupId), JSON.stringify(draft));
+  } catch {
+    // Storage disabled or full: the draft simply is not kept.
+  }
+}
+
+/**
+ * The expense started in this group, or `null` when there is none, storage
+ * cannot be read, or what is stored is not a draft.
+ */
+export function loadDraft(groupId: string): ExpenseDraft | null {
+  let raw: string | null;
+  try {
+    raw = sessionStore()?.getItem(draftKey(groupId)) ?? null;
+  } catch {
+    return null;
+  }
+  if (raw === null) return null;
+  try {
+    return parseDraft(JSON.parse(raw));
+  } catch {
+    return null;
+  }
+}
+
+/** Forgets the expense started in this group, once it is added or discarded. */
+export function clearDraft(groupId: string): void {
+  try {
+    sessionStore()?.removeItem(draftKey(groupId));
+  } catch {
+    // Storage disabled: there was nothing kept to forget.
+  }
 }
