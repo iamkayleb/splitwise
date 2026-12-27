@@ -11,8 +11,8 @@ name: Orchestrator Learn
 #   4. writes the route-weights file the dispatcher and keepalive can read;
 #   5. saves the Brain back to `orchestrator-brain`.
 #
-# A push to a `claude/learning-loop*` branch is a test run: it does steps 1-4
-# and prints the result, but saves and publishes nothing.
+# A push to a `claude/learning-loop*` branch is a test run: it saves to the
+# `claude/orchestrator-brain-test` branch instead, never the real one.
 
 on:
   schedule:
@@ -37,8 +37,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       ORCH_RESERVE_AGENTS: none
       LOOKBACK_DAYS: ${{ vars.ORCH_LEARN_LOOKBACK_DAYS || '90' }}
-      BRAIN_BRANCH: orchestrator-brain
-      TEST_RUN: ${{ github.event_name == 'push' && '1' || '0' }}
+      BRAIN_BRANCH: ${{ github.event_name == 'push' && 'claude/orchestrator-brain-test' || 'orchestrator-brain' }}
     steps:
       - name: Check out the Orchestrator
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -100,8 +99,21 @@ jobs:
           python3 src/route_weights_export.py
           cat "$ORCH_STATE_DIR/route-weights-export.json"
 
+      - name: Show the ranking the dispatcher will use
+        working-directory: src
+        run: |
+          python3 - <<'PY'
+          import router
+          ranks = router.learned_ranks() or {}
+          learned = {t: r for t, r in ranks.items() if any(v["n_obs"] for v in r.values())}
+          if not learned:
+              print("Nothing learned yet: the dispatcher keeps its built-in ranking")
+          for task, agents in sorted(learned.items()):
+              order = sorted(agents.items(), key=lambda kv: kv[1]["rank"])
+              print(task + ": " + ", ".join(f"{a} (n={v['n_obs']})" for a, v in order))
+          PY
+
       - name: Save the Brain
-        if: env.TEST_RUN != '1'
         run: |
           set -euo pipefail
           dir="$RUNNER_TEMP/brain-save"
