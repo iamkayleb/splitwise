@@ -1,0 +1,136 @@
+name: Orchestrator Learn
+
+# The Orchestrator's learning loop, run here on GitHub instead of a Mac.
+#
+# Once a day it:
+#   1. restores the learning database (the "Brain") from the
+#      `orchestrator-brain` branch of this repository;
+#   2. collects what happened to this repository's agent PRs (merged or
+#      closed, by which agent, for which kind of task);
+#   3. re-learns which agent does which kind of task best;
+#   4. writes the route-weights file the dispatcher and keepalive can read;
+#   5. saves the Brain back to `orchestrator-brain`.
+#
+# Each run builds on the last: a PR already recorded is skipped
+# (`skipped_existing` in the collect step's summary), so the Brain keeps
+# outcomes even after they fall out of the lookback window.
+#
+# A push to a `claude/learning-loop*` branch is a test run: it saves to the
+# `claude/orchestrator-brain-test` branch instead, never the real one.
+
+on:
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+  push:
+    branches: ["claude/learning-loop*"]
+    paths: [".github/workflows/orchestrator-learn.yml"]
+
+permissions:
+  contents: write  # saves the Brain to the orchestrator-brain branch
+
+concurrency:
+  group: orchestrator-learn
+  cancel-in-progress: false
+
+jobs:
+  learn:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      ORCH_RESERVE_AGENTS: none
+      LOOKBACK_DAYS: ${{ vars.ORCH_LEARN_LOOKBACK_DAYS || '90' }}
+      BRAIN_BRANCH: ${{ github.event_name == 'push' && 'claude/orchestrator-brain-test' || 'orchestrator-brain' }}
+    steps:
+      - name: Check out the Orchestrator
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: iamkayleb/Orchestrator
+          ref: ${{ vars.ORCH_REF || 'main' }}
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
+        with:
+          python-version: "3.13"
+
+      - name: Install the Orchestrator's dependencies
+        run: python -m pip install --quiet -r requirements.lock
+
+      - name: Point state at the runner's scratch space
+        run: |
+          set -euo pipefail
+          base="$RUNNER_TEMP/orchestrator"
+          mkdir -p "$base/state" "$base/runtime/feedback"
+          {
+            echo "ORCH_STATE_DIR=$base/state"
+            echo "ORCH_LOCAL_RUNTIME=$base/runtime"
+            echo "ORCH_FEEDBACK_DB=$base/runtime/feedback/orchestrator.db"
+          } >> "$GITHUB_ENV"
+
+      - name: Restore the Brain
+        run: |
+          set -euo pipefail
+          url="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          if git ls-remote --exit-code --heads "$url" "$BRAIN_BRANCH" >/dev/null 2>&1; then
+            git clone --quiet --depth 1 --branch "$BRAIN_BRANCH" "$url" "$RUNNER_TEMP/brain"
+            if [ -f "$RUNNER_TEMP/brain/orchestrator.db" ]; then
+              cp "$RUNNER_TEMP/brain/orchestrator.db" "$ORCH_FEEDBACK_DB"
+              echo "Restored the Brain ($(du -h "$ORCH_FEEDBACK_DB" | cut -f1))"
+            fi
+          else
+            echo "No $BRAIN_BRANCH branch yet: starting a new Brain"
+          fi
+
+      - name: Collect agent PR outcomes
+        run: |
+          set -euo pipefail
+          python3 src/keepalive_outcomes.py --repos "$GITHUB_REPOSITORY" \
+            --lookback-days "$LOOKBACK_DAYS" --json > "$RUNNER_TEMP/ingest.json"
+          python3 - "$RUNNER_TEMP/ingest.json" <<'PY'
+          import json, sys
+          d = json.load(open(sys.argv[1]))
+          print({k: v for k, v in d.items() if not isinstance(v, (list, dict))})
+          PY
+
+      - name: Re-learn route weights
+        run: python3 src/relearn_report.py
+
+      - name: Export route weights
+        run: |
+          set -euo pipefail
+          python3 src/route_weights_export.py
+          cat "$ORCH_STATE_DIR/route-weights-export.json"
+
+      - name: Show the ranking the dispatcher will use
+        working-directory: src
+        run: |
+          python3 - <<'PY'
+          import router
+          ranks = router.learned_ranks() or {}
+          learned = {t: r for t, r in ranks.items() if any(v["n_obs"] for v in r.values())}
+          if not learned:
+              print("Nothing learned yet: the dispatcher keeps its built-in ranking")
+          for task, agents in sorted(learned.items()):
+              order = sorted(agents.items(), key=lambda kv: kv[1]["rank"])
+              print(task + ": " + ", ".join(f"{a} (n={v['n_obs']})" for a, v in order))
+          PY
+
+      - name: Save the Brain
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/brain-save"
+          rm -rf "$dir" && mkdir -p "$dir" && cd "$dir"
+          git init --quiet
+          git checkout --quiet -b "$BRAIN_BRANCH"
+          cp "$ORCH_FEEDBACK_DB" orchestrator.db
+          cp "$ORCH_STATE_DIR/route-weights-export.json" route-weights.json
+          git add orchestrator.db route-weights.json
+          git -c user.name="github-actions[bot]" \
+              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit --quiet -m "Brain after learning run ${GITHUB_RUN_ID}"
+          git push --quiet --force \
+            "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" \
+            "HEAD:refs/heads/$BRAIN_BRANCH"
+          echo "Saved the Brain to $BRAIN_BRANCH"

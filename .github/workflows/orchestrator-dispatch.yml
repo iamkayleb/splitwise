@@ -128,6 +128,24 @@ jobs:
             echo "ORCH_LOCAL_RUNTIME=$base/runtime"
           } >> "$GITHUB_ENV"
 
+      # What Orchestrator Learn learned (orchestrator-learn.yml saves it daily to the
+      # orchestrator-brain branch). With it the router ranks agents by their measured
+      # results here; without it (no branch yet, or a failed copy) the router uses its
+      # built-in starting ranking, exactly as before.
+      - name: Restore the learned Brain
+        run: |
+          set -uo pipefail
+          url="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          dest="$ORCH_LOCAL_RUNTIME/feedback/orchestrator.db"
+          if git clone --quiet --depth 1 --branch orchestrator-brain "$url" "$RUNNER_TEMP/brain" 2>/dev/null &&
+             [ -f "$RUNNER_TEMP/brain/orchestrator.db" ]; then
+            mkdir -p "$(dirname "$dest")"
+            cp "$RUNNER_TEMP/brain/orchestrator.db" "$dest"
+            echo "Using the learned Brain from $(git -C "$RUNNER_TEMP/brain" log -1 --format='%cI (%s)')"
+          else
+            echo "No learned Brain yet: the router uses its built-in ranking"
+          fi
+
       - name: Count work already in flight
         id: room
         run: |
