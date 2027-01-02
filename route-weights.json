@@ -1,0 +1,190 @@
+{
+  "capacity": {
+    "claude": {
+      "observed_at": 1798892530,
+      "pacing": {
+        "allowed_fraction": null,
+        "burn_per_day": null,
+        "burn_rate_per_day": null,
+        "cap_source": "unavailable (0 pairs)",
+        "desktop_sample_ts": null,
+        "effective_reserve": 0.15,
+        "fallback_reason": "no Claude-only snapshot aligned to the subscription week",
+        "fyi": [
+          "pool claude: resets=unknown; conservative reserve=0.15"
+        ],
+        "measurement": "unknown",
+        "period_end": 1798952340.0,
+        "period_start": 1798347540.0,
+        "projected_fraction": null,
+        "reason": "pool claude: usage unmeasured; unknown; clears on fresh usage or reset at 1798952340; no provider poll; drain: a successful provider poll (re-login if logged out)",
+        "reset_expiries": null,
+        "resets_available": null,
+        "routing_weight": null,
+        "source": "ccusage-fallback",
+        "stale": false,
+        "state": "unknown",
+        "token_cap": null,
+        "ts": null,
+        "used_fraction": null
+      },
+      "state": "ok",
+      "window": "5h+weekly"
+    },
+    "codex": {
+      "observed_at": 1798892530,
+      "pacing": {
+        "allowed_fraction": null,
+        "burn_per_day": null,
+        "burn_rate_per_day": null,
+        "effective_reserve": 0.15,
+        "fyi": [
+          "pool codex: resets=unknown; conservative reserve=0.15"
+        ],
+        "measurement": "unknown",
+        "period_end": null,
+        "period_start": null,
+        "projected_fraction": null,
+        "reason": "usage or period unmeasured; clears on a fresh usage/period sample",
+        "reset_expiries": null,
+        "resets_available": null,
+        "routing_weight": null,
+        "source": "none",
+        "stale": false,
+        "state": "unknown",
+        "ts": null,
+        "used_fraction": null
+      },
+      "state": "ok",
+      "window": "5h"
+    },
+    "cursor": {
+      "observed_at": 1798892530,
+      "state": "ok",
+      "window": "monthly"
+    },
+    "gemini": {
+      "observed_at": 1798892530,
+      "state": "ok",
+      "window": "5h+weekly"
+    },
+    "muse": {
+      "observed_at": 1798892530,
+      "state": "shed",
+      "window": "5h+weekly"
+    },
+    "vibe": {
+      "observed_at": 1798892530,
+      "state": "shed",
+      "window": "subscription"
+    }
+  },
+  "capacity_schema": "orchestrator.route-weights-capacity/v1",
+  "comparative": {
+    "assignment": {},
+    "excluded": [],
+    "incidents_prior": null,
+    "incidents_recent": null,
+    "inputs": {
+      "budget": {
+        "claude": null
+      },
+      "cost": {
+        "claude": {
+          "implement": null
+        }
+      },
+      "cost_source_by_agent": {
+        "claude": {
+          "imputed": [],
+          "reason": "agents[claude].pacing: observed_at/source_ts/ts absent (age unknown; threshold 0.5h)",
+          "source": null
+        }
+      },
+      "demand": {
+        "implement": null
+      },
+      "pacing_observed_at": 1798892530.0,
+      "period_end": null,
+      "period_end_source": "earliest fully measured agent period_end",
+      "pool_by_agent": {
+        "claude": "claude"
+      },
+      "price": {
+        "claude": null
+      },
+      "seconds_left": null
+    },
+    "iterations": 0,
+    "lambda": {
+      "claude": null
+    },
+    "mu": {},
+    "reasons": [
+      "claude: agents[claude].pacing: observed_at/source_ts/ts absent (age unknown; threshold 0.5h)",
+      "no quality cells with n_obs >= 20"
+    ],
+    "route_enabled": false,
+    "route_reason": "status not optimal: inputs_unmeasured",
+    "schema": "orchestrator.route-weights-comparative/v1",
+    "status": "inputs_unmeasured",
+    "window_days": 14
+  },
+  "exploration": {
+    "challenger_filter": "hosted-runnable-alternatives/v1",
+    "challengers": {
+      "codemod": "codex",
+      "cross_repo": "cursor",
+      "implement": "cursor",
+      "mechanical": "claude",
+      "review": "codex",
+      "testgen": "cursor"
+    },
+    "mode": "epsilon-greedy",
+    "policy_version": "route-exploration/v1:b7d3f220774996f7f64683bdec91999de30e3103e16256267197498247e8b34f",
+    "rate": 0.05,
+    "rate_source": "default",
+    "week_start": 1798675200
+  },
+  "generated_at": "2027-01-02T12:22:09Z",
+  "min_observations": 20,
+  "reserve": {},
+  "schema": "orchestrator.route-weights/v1",
+  "source_version": 7,
+  "task_types": {
+    "codemod": {
+      "evidence_ok": false,
+      "ranking": []
+    },
+    "cross_repo": {
+      "evidence_ok": false,
+      "ranking": []
+    },
+    "implement": {
+      "evidence_ok": true,
+      "ranking": [
+        {
+          "agent": "claude",
+          "comparative_rank": null,
+          "comparative_reason": "agents[claude].pacing: observed_at/source_ts/ts absent (age unknown; threshold 0.5h)",
+          "comparative_status": "inputs_unmeasured: claude: agents[claude].pacing: observed_at/source_ts/ts absent (age unknown; threshold 0.5h); no quality cells with n_obs >= 20",
+          "n_obs": 61,
+          "posterior": 0.9595200168283905,
+          "success_rate": 1.0
+        }
+      ]
+    },
+    "mechanical": {
+      "evidence_ok": false,
+      "ranking": []
+    },
+    "review": {
+      "evidence_ok": false,
+      "ranking": []
+    },
+    "testgen": {
+      "evidence_ok": false,
+      "ranking": []
+    }
+  }
+}
